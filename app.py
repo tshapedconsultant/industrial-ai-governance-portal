@@ -331,7 +331,7 @@ def _ebm_local_contributions(ebm, X_pred: pd.DataFrame, feature_names: list, ris
     return contrib
 
 
-st.title("⚡ Industrial AI Governance Portal · Glass-Box Emission Risk Ranking")
+st.title("⚡ Industrial AI Governance Portal · Glass-Box Exposure Ranking")
 st.markdown("""
 **System Status:** ✅ Operational | **Model:** EBM + TinyBERT | **Focus:** Industrial AI Governance · Glass-Box Risk Ranking for Emission Audits
 """)
@@ -441,9 +441,9 @@ with col2:
 with col3:
     avg_risk = df_view["risk_score"].mean() if "risk_score" in df_view.columns and len(df_view) else 0.0
     st.metric(
-        "Risk Score (mean, normalized)",
+        "Exposure score (mean)",
         f"{avg_risk:.1f}",
-        help="Model-derived proxy, not measured tonnes.",
+        help="Mean raw EBM prediction on the filtered rows. Not scaled to 0–1 and not tonnes.",
     )
 with col4:
     st.metric(
@@ -468,10 +468,9 @@ with st.sidebar.expander("📋 Known limitations", expanded=False):
         """
 - Emission_ratio no entra en el EBM salvo `python run_pipeline.py --include-emission-ratio`.
   El R², el umbral operativo y la matriz de confusión salen de pipeline_metrics.json.
-- risk_score es un proxy ordinal normalizado, no toneladas calibradas. El ranking
-  se contrasta con plantas públicas del WRI (Bełchatów, Datang Tuoketuo, Mundra);
-  los valores absolutos no están calibrados en toneladas.
-- Pipeline v1 usa TinyBERT congelado (prajjwal1/bert-tiny) y una PCA ajustada solo
+- risk_score es la predicción cruda del EBM sobre el índice de exposición, no una escala 0–1
+  ni toneladas. El ranking se contrasta con plantas públicas del WRI (Bełchatów, Datang Tuoketuo, Mundra).
+- Pipeline v1 usa TinyBERT congelado (`prajjwal1/bert-tiny`, revisión `6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837` salvo `TINYBERT_REVISION`) y una PCA ajustada solo
   en las filas de entrenamiento (128→10). No hay fine-tuning LoRA en este código.
 - Datos: WRI Global Power Plant Database + World Bank ESG + Kaggle CO2 by country.
   Case study con datos públicos; no sustituye mediciones in situ del operador.
@@ -551,12 +550,12 @@ with tab2:
             y="risk_score",
             color="risk_score",
             color_continuous_scale="RdYlGn_r",
-            title="Top 20 Assets by Predicted Risk Score (normalized proxy)",
+            title="Top 20 Assets by Predicted Exposure Score",
         )
         fig.update_xaxes(tickangle=-45)
         st.plotly_chart(fig, width="stretch")
         st.caption(
-            "Y-axis is a model-derived risk score on a normalized scale. "
+            "Y-axis is the raw EBM prediction of the exposure index, not a 0–1 scale. "
             "Ordinal ranking is checked against public WRI plants (e.g. Bełchatów, "
             "Datang Tuoketuo, Mundra); absolute values are not calibrated tonnes."
         )
@@ -568,12 +567,12 @@ with tab2:
             y="risk_score",
             color="risk_score",
             color_continuous_scale="RdYlGn_r",
-            title="Top 20 Assets by Predicted Risk Score (normalized proxy)",
+            title="Top 20 Assets by Predicted Exposure Score",
         )
         fig.update_xaxes(tickangle=-45)
         st.plotly_chart(fig, width="stretch")
         st.caption(
-            "Y-axis is a model-derived risk score on a normalized scale. "
+            "Y-axis is the raw EBM prediction of the exposure index, not a 0–1 scale. "
             "Ordinal ranking is checked against public WRI plants (e.g. Bełchatów, "
             "Datang Tuoketuo, Mundra); absolute values are not calibrated tonnes."
         )
@@ -647,14 +646,8 @@ with tab4:
 # ---------------------------------------------------------------------------
 @st.cache_resource
 def _load_bert():
-    """Load BERT-tiny tokenizer and model once per session for text → CLS embedding."""
-    from transformers import AutoTokenizer, AutoModel
-    import torch
-    tokenizer = AutoTokenizer.from_pretrained(model_config.MODEL_ID, **model_config.pretrained_kwargs())
-    model = AutoModel.from_pretrained(model_config.MODEL_ID, **model_config.pretrained_kwargs())
-    model_config.remember_revision(model)
-    model.eval()
-    return tokenizer, model
+    """Load the pinned TinyBERT tokenizer and model once per session."""
+    return model_config.load_tinybert()
 
 with tab5:
     st.subheader("🔬 Screening Scenario Simulation")
@@ -693,7 +686,7 @@ with tab5:
                 row_aligned = {k: row.get(k, 0.0) for k in feature_names}
                 X_pred = pd.DataFrame([row_aligned])[feature_names]
                 risk = ebm.predict(X_pred)[0]
-                st.metric("Risk Score (unitless)", f"{risk:.1f}", help="Predicted Emission Index (CO₂_est proxy); not measured tCO₂/year.")
+                st.metric("Predicted Exposure Score", f"{risk:.1f}", help="Raw EBM prediction of the exposure index. Not a 0–1 scale and not measured tonnes.")
                 st.success("Prediction uses PCA-transformed BERT (bert_0..bert_9), not raw dimensions.")
                 # Live explanation: interpret's explain_local() return shape varies; we try .data(0).scores/.names first
                 contrib = None
@@ -747,8 +740,8 @@ with tab6:
             "Ejecuta `python run_pipeline.py` para generar métricas y matrices de confusión."
         )
     else:
-        row_labels = ["Bajo emisor (real)", "Alto emisor (real)"]
-        col_labels = ["Bajo emisor (pred)", "Alto emisor (pred)"]
+        row_labels = ["Menor exposición (real)", "Mayor exposición (real)"]
+        col_labels = ["Menor exposición (pred)", "Mayor exposición (pred)"]
         st.caption(
             f"Conjunto de test: **n={metrics_data.get('n_test', '—')}** · "
             f"{metrics_data.get('binary_definition', '')} · "
@@ -757,7 +750,7 @@ with tab6:
 
         cm_col1, cm_col2 = st.columns(2)
         with cm_col1:
-            st.markdown("**Umbral por defecto (mediana de CO₂_est)**")
+            st.markdown("**Umbral por defecto (mediana del índice de exposición)**")
             st.plotly_chart(
                 _confusion_heatmap(
                     metrics_data["confusion_matrix_default"],
@@ -794,9 +787,9 @@ with tab6:
         st.markdown("**Lectura rápida de la matriz**")
         st.markdown(
             """
-- **Celda superior izquierda (TN):** bajo emisor real, predicho bajo — acierto en plantas de bajo riesgo binario.
-- **Inferior derecha (TP):** alto emisor real, predicho alto — acierto en alertas.
-- **FN (inferior izquierda):** alto emisor real clasificado como bajo — **riesgo de no auditar** una planta problemática.
+- **Celda superior izquierda (TN):** menor exposición real, predicha menor — acierto en el corte binario.
+- **Inferior derecha (TP):** mayor exposición real, predicha mayor — acierto en alertas.
+- **FN (inferior izquierda):** mayor exposición real clasificada como menor — **riesgo de no auditar** una planta del grupo alto.
 - **FP (superior derecha):** falso positivo — revisión extra aceptable en operaciones críticas.
 
 Para decisiones de auditoría se recomienda el **ranking por regresión** (pestaña Risk Ranking), no solo la etiqueta binaria.
@@ -852,7 +845,7 @@ Para decisiones de auditoría se recomienda el **ranking por regresión** (pesta
     if metrics_data and not metrics_data.get("with_bert"):
         mode_label = "solo tabular (última corrida)"
 
-    with st.expander("Cómo TinyBERT mejora la precisión del EBM", expanded=True):
+    with st.expander("Referencia tabular histórica (no es esta corrida)", expanded=False):
         using_ablation_reference = not metrics_data or "bert_ebm_ablation" not in metrics_data
         if using_ablation_reference:
             st.info(
@@ -885,29 +878,18 @@ Para decisiones de auditoría se recomienda el **ranking por regresión** (pesta
 **Cifras de `pipeline_metrics.json`:**
 
 1. **Desambiguación semántica:** dos plantas con capacidad y país similares pero distinto combustible o perfil operativo en el nombre quedan separadas también por los componentes `bert_*`.
-2. **Precisión en el umbral por mediana:** fila with_bert **{_bert_prec:.1%}**, fila tabular **{_tab_prec:.1%}**.
-3. **Average Precision:** fila tabular **{_tab_ap:.4f}**, fila with_bert **{_bert_ap:.4f}**.
-4. **Auditable:** en la importancia global del EBM se ve el peso de cada `bert_i`.
-5. **R² de esta ejecución:** test **{_live_r2_txt}**. Fila with_bert: «{_bert_note}» (R² test {_bert_r2_txt}). Fila tabular: «{_tab_note}» (R² test {_tab_r2_txt}). Si la nota tabular no dice que es esta ejecución, el delta no es una ablación emparejada del preprocesado actual.
+2. **Auditable:** en la importancia global del EBM se ve el peso de cada `bert_i`.
+3. **R² de esta ejecución:** test **{_live_r2_txt}**. La fila with_bert («{_bert_note}», R² test {_bert_r2_txt}) es esta corrida. La fila tabular («{_tab_note}», R² test {_tab_r2_txt}) es una referencia anterior, con otra definición de etiqueta. No restes una de la otra: no hay una ablación tabular repetida sobre este mismo split.
 
 **Umbral operativo de esta corrida** (Recall ≥ 80 %): **{_thresh_op_txt}**, precisión **{_prec_op_txt}**.
             """
         )
         if not using_ablation_reference:
             st.caption(f"with_bert: {_bert_note} tabular_only: {_tab_note}")
-        d1, d2, d3 = st.columns(3)
-        with d1:
-            st.metric(
-                "Δ Precisión (mediana)",
-                f"+{prec_def_delta:.2%}" if prec_def_delta > 0 else f"{prec_def_delta:.2%}",
-                help="EBM+BERT vs solo tabular (referencia documentada)",
-            )
-        with d2:
-            st.metric("Δ Precisión (@ 80% Recall)", f"+{prec_op_delta:.2%}" if prec_op_delta > 0 else f"{prec_op_delta:.2%}")
-        with d3:
-            st.metric("Δ Average Precision", f"+{ap_delta:.4f}")
-
-        st.plotly_chart(_bert_ablation_bars(ablation), width="stretch")
+        st.caption(
+            "La comparación publicada de ranking es Precision@10% frente a ordenar por generación, "
+            "no frente a esta fila tabular."
+        )
 
         comp_rows = []
         for key, row in (("tabular_only", tab_ref), ("with_bert", bert_ref)):

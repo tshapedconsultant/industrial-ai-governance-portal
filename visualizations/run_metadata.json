@@ -17,6 +17,7 @@
     }
   },
   "tinybert_model_id": "prajjwal1/bert-tiny",
-  "tinybert_revision_requested": null,
+  "tinybert_revision_requested": "6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837",
+  "tinybert_revision_policy": "Default revision is the published commit. TINYBERT_REVISION overrides it.",
   "tinybert_revision_resolved": "6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837"
 }

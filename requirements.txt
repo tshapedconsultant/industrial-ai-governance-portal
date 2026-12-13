@@ -1,7 +1,7 @@
 # EBM + frozen TinyBERT pilot
 # Verified on Python 3.12 with torch 2.15 CPU, transformers 4.57, sentencepiece 0.2.
 # Do not install transformers 5.x: bert-tiny WordPiece needs the 4.x tokenizer.
-# Set TINYBERT_REVISION to pin the Hugging Face snapshot. Unset means the revision is not pinned.
+# The default TinyBERT revision is model_config.PINNED_REVISION. Set TINYBERT_REVISION only to override it.
 
 pandas>=2.0.0
 numpy>=1.24.0

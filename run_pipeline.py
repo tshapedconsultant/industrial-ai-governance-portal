@@ -379,6 +379,14 @@ def co2_engineering(row, gen_col="Generation", cap_col="Capacity", fuel_col="Fue
     return (g or 0) * ef * load_factor * eff * age_degradation * (1.0 - ccs)
 
 
+def assign_exposure_index(plant_df):
+    """Write the exposure index and keep CO2_est as an alias of the same series."""
+    plant_df = plant_df.copy()
+    plant_df["emission_proxy_score"] = plant_df.apply(co2_engineering, axis=1)
+    plant_df["CO2_est"] = plant_df["emission_proxy_score"]
+    return plant_df
+
+
 # ---------------------------------------------------------------------------
 # Text embeddings (TinyBERT) and PCA
 # ---------------------------------------------------------------------------
@@ -389,25 +397,15 @@ def get_lightweight_embeddings(text_series, model_name=None, max_length=128, emb
     Returns (n_samples, 128) when embed_dims is None (for PCA); otherwise first embed_dims dimensions.
     """
     try:
-        from transformers import AutoModel, AutoTokenizer
         import torch
+        print(f"  Loading nano model ({model_config.MODEL_ID} @ {model_config.model_revision()}) for CPU...")
+        tokenizer, model = model_config.load_tinybert()
     except (ImportError, OSError) as e:
         # OSError on Windows: torch can fail loading c10.dll if VC++ Redistributable is missing
         if isinstance(e, OSError) and "c10" in str(e):
             print("  Skipping BERT: PyTorch failed to load (missing VC++ Redistributable on Windows?). Install: https://aka.ms/vs/17/release/vc_redist.x64.exe")
         return None
-    import model_config
-    print(f"  Loading nano model ({model_config.MODEL_ID}) for CPU...")
-    kwargs = model_config.pretrained_kwargs()
-    tokenizer = AutoTokenizer.from_pretrained(model_config.MODEL_ID, **kwargs)
-    model = AutoModel.from_pretrained(model_config.MODEL_ID, **kwargs)
-    model_config.remember_revision(model)
-    if not model_config.model_revision():
-        resolved = model_config.LAST_RESOLVED_REVISION or "unpinned"
-        print(f"  TinyBERT revision is not pinned (resolved commit: {resolved}). Set TINYBERT_REVISION to freeze the snapshot.")
-    else:
-        print(f"  TinyBERT revision {model_config.model_revision()} (resolved {model_config.LAST_RESOLVED_REVISION}).")
-    model.eval()
+    print(f"  TinyBERT revision {model_config.model_revision()} (resolved {model_config.LAST_RESOLVED_REVISION}).")
     embeddings = []
     n = len(text_series)
     with torch.no_grad():
@@ -884,7 +882,7 @@ def save_pipeline_metrics(metrics, governance_status, viz_dir, temporal_cutoff=2
         "temporal_cutoff": int(temporal_cutoff),
         "confusion_matrix_default": metrics["confusion_matrix_default"],
         "confusion_matrix_operational": metrics["confusion_matrix_operational"],
-        "confusion_labels": ["Low Emitter", "High Emitter"],
+        "confusion_labels": ["Lower Exposure", "Higher Exposure"],
         "n_train": metrics.get("n_train"),
         "n_val": metrics.get("n_val"),
         "n_test": metrics["n_test"],
@@ -1006,8 +1004,9 @@ def lookup_exported_feature_row(table, gid, feature_names, default_row):
 def export_risk_ranking(merged_df, ebm, FEATURES_FOR_EBM, viz_dir, X_full):
     """
     Score every plant with the EBM using the feature matrix already transformed
-    with training medians, training min-max, and training PCA. Sort by risk_score
-    (predicted CO2_est), take the top 10%, and export a CSV for audit.
+    with training medians, training min-max, and training PCA. risk_score is that
+    raw prediction, not a 0–1 normalization. Sort by risk_score and export the
+    top 3,500 rows for audit.
     Add a Fuel label from Fuel_* dummies for dashboard filtering.
     """
     y_pred_full = ebm.predict(X_full.loc[:, FEATURES_FOR_EBM])
@@ -1058,6 +1057,7 @@ def export_risk_ranking(merged_df, ebm, FEATURES_FOR_EBM, viz_dir, X_full):
         "tinybert_model_id": model_config.MODEL_ID,
         "tinybert_revision_requested": model_config.model_revision(),
         "tinybert_revision_resolved": model_config.LAST_RESOLVED_REVISION,
+        "tinybert_revision_policy": "Default revision is the published commit. TINYBERT_REVISION overrides it.",
         "load_factor": "Generation_GWh * 1000 / (Capacity_MW * 8760), clipped to [0.05, 1]",
         "co2_intensity_inverse": "Inverted min-max of country CO2 per capita. Not a full ESG index.",
     }
@@ -1099,8 +1099,7 @@ def run_pipeline(skip_embeddings=False, out_dir=None, temporal_cutoff=2015, incl
 
     for col in ("Capacity", "Generation"):
         plant_df[col] = fillna_train_median(plant_df[col], train_mask)
-    plant_df["emission_proxy_score"] = plant_df.apply(co2_engineering, axis=1)
-    plant_df["CO2_est"] = plant_df["emission_proxy_score"]
+    plant_df = assign_exposure_index(plant_df)
 
     # One-hot Fuel on the full vocabulary of this extract; scale Capacity/Generation with training min/max only.
     fuel_col = "Fuel"

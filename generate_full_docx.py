@@ -215,7 +215,7 @@ def add_streamlit_guide(doc):
         "Sidebar: fuel filter, tier multiselect (Critical/High/Monitor), risk-score disclaimer, download industrial_ai_risk_audit.csv, Known limitations expander."
     )
     doc.add_paragraph(
-        "KPIs: Plants in Top 10% Risk Tier; Critical Tier (top 1%); Risk Score (mean, normalized); Governance Status (parsed OK/WARN/ALERT from drift HTML)."
+        "KPIs: Plants in export; Critical Tier (top 1%); Exposure score (mean, raw EBM prediction, not 0-1); Governance Status (parsed OK/WARN/ALERT from drift HTML)."
     )
     doc.add_paragraph("Tabs:", style="List Bullet")
     doc.add_paragraph("Risk Ranking: Tier column; risk_score gradient.", style="List Bullet")

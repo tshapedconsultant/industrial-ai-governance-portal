@@ -414,7 +414,9 @@ class TestMetricProtocol:
         assert set(ranking["gppd_idnr"]) == set(rows["gppd_idnr"])
         assert meta["universe_count"] == len(rows) == 3
         assert meta["tinybert_model_id"] == "prajjwal1/bert-tiny"
+        assert meta["tinybert_revision_requested"] == rp.model_config.PINNED_REVISION
         assert "column_source" in meta["country_source"]
+        assert (ranking["emission_proxy_score"] == ranking["CO2_est"]).all()
 
     def test_feature_row_lookup_uses_the_exported_id(self):
         table = pd.DataFrame({"Capacity_norm": [0.2, 0.8]}, index=pd.Index(["a", "b"], name="gppd_idnr"))
@@ -429,12 +431,58 @@ class TestMetricProtocol:
         root = Path(__file__).resolve().parents[1]
         for name in ("run_pipeline.py", "app.py", "benchmark_latency.py"):
             text = (root / name).read_text(encoding="utf-8")
-            assert "model_config.MODEL_ID" in text
-            assert "model_config.pretrained_kwargs()" in text
-            assert 'from_pretrained("prajjwal1/bert-tiny"' not in text
+            assert "model_config.load_tinybert()" in text
+            assert "from_pretrained(" not in text
         monkeypatch.setenv("TINYBERT_REVISION", "abc123")
         assert model_config.model_revision() == "abc123"
         assert model_config.pretrained_kwargs() == {"revision": "abc123"}
-        monkeypatch.delenv("TINYBERT_REVISION")
-        assert model_config.model_revision() is None
+        monkeypatch.delenv("TINYBERT_REVISION", raising=False)
+        assert model_config.model_revision() == model_config.PINNED_REVISION
+        assert model_config.pretrained_kwargs() == {"revision": model_config.PINNED_REVISION}
         assert model_config.MODEL_ID == "prajjwal1/bert-tiny"
+
+    def test_assign_exposure_index_alias_survives_export(self, tmp_path):
+        import json
+        frame = pd.DataFrame({
+            "gppd_idnr": ["a"],
+            "Plant_Name": ["A"],
+            "country": ["USA"],
+            "Fuel": ["Coal"],
+            "Capacity": [500.0],
+            "Generation": [2100.0],
+            "commissioning_year": [2000],
+            "Fuel_Coal": [1.0],
+        })
+        scored = rp.assign_exposure_index(frame)
+        assert scored.loc[0, "emission_proxy_score"] == pytest.approx(scored.loc[0, "CO2_est"])
+        assert scored.loc[0, "emission_proxy_score"] > 0
+        features = pd.DataFrame({"Capacity_norm": [0.5]})
+
+        class Stub:
+            def predict(self, matrix):
+                return matrix["Capacity_norm"].to_numpy()
+
+        rp.export_risk_ranking(scored, Stub(), ["Capacity_norm"], tmp_path, features)
+        ranking = pd.read_csv(tmp_path / "risk_ranking_top10pct.csv")
+        meta = json.loads((tmp_path / "run_metadata.json").read_text(encoding="utf-8"))
+        assert ranking.loc[0, "emission_proxy_score"] == pytest.approx(ranking.loc[0, "CO2_est"])
+        assert meta["tinybert_revision_requested"] == rp.model_config.PINNED_REVISION
+        assert "tinybert_revision_policy" in meta
+
+    def test_remember_revision_requires_one_shared_commit(self, monkeypatch):
+        import model_config
+        monkeypatch.delenv("TINYBERT_REVISION", raising=False)
+
+        class Fake:
+            def __init__(self, commit):
+                self._commit_hash = commit
+
+        pin = model_config.PINNED_REVISION
+        assert model_config.remember_revision(Fake(pin), Fake(pin)) == pin
+        other = "a" * 40
+        with pytest.raises(RuntimeError):
+            model_config.remember_revision(Fake(other), Fake(other))
+        with pytest.raises(RuntimeError):
+            model_config.remember_revision(Fake(pin), Fake(other))
+        with pytest.raises(RuntimeError):
+            model_config.remember_revision(Fake(None), Fake(pin))

@@ -81,15 +81,10 @@ def benchmark_phase1():
 def benchmark_phase2():
     """TinyBERT semantic embedding benchmark."""
     try:
-        from transformers import AutoModel, AutoTokenizer
         import torch
+        tokenizer, model = model_config.load_tinybert()
     except ImportError:
         return {"error": "transformers / torch not installed - skipping Phase 2"}
-
-    tokenizer = AutoTokenizer.from_pretrained(model_config.MODEL_ID, **model_config.pretrained_kwargs())
-    model = AutoModel.from_pretrained(model_config.MODEL_ID, **model_config.pretrained_kwargs())
-    model_config.remember_revision(model)
-    model.eval()
 
     # Warmup (PyTorch cold-start distorts first iterations)
     for _ in range(PHASE2_WARMUP):

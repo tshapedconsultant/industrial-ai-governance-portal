@@ -4,9 +4,9 @@ Metrics below are the published run:
 
 `python run_pipeline.py`
 
-That command fits frozen TinyBERT (`prajjwal1/bert-tiny`), reduces the CLS embedding with a PCA fit on the training rows only, and trains the EBM. Preprocessing statistics (medians, min-max, PCA) are fit on the training split. `Emission_ratio` is computed for the audit export and is **not** a model feature unless `--include-emission-ratio` is passed. The same command writes `visualizations/pipeline_metrics.json` (`with_bert: true`, `embeddings_mode: "with_bert"`). CPU latency in that file comes from a following `python benchmark_latency.py`.
+That command fits frozen TinyBERT (`prajjwal1/bert-tiny` at commit `6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837`, unless `TINYBERT_REVISION` is set), reduces the CLS embedding with a PCA fit on the training rows only, and trains the EBM. `model_config.load_tinybert()` is the only loader, and it rejects a run where the tokenizer and the model resolve to different commits. Preprocessing statistics (medians, min-max, PCA) are fit on the training split. `Emission_ratio` is computed for the audit export and is **not** a model feature unless `--include-emission-ratio` is passed. The same command writes `visualizations/pipeline_metrics.json` (`with_bert: true`, `embeddings_mode: "with_bert"`). CPU latency in that file comes from a following `python benchmark_latency.py`.
 
-The `tabular_only` block still stored in the JSON is an older reference row. It is not this run. Do not quote it as the current ablation.
+The `tabular_only` block still stored in the JSON is an older reference row from a different label definition. It is not a tabular EBM retrained on this split. Do not quote it as evidence that TinyBERT raises or lowers accuracy. A same-split tabular rerun has not been published.
 
 ## Model and features
 
@@ -28,7 +28,19 @@ No single term exceeds 90% of importance.
 
 Annual generation already includes utilization. The extra load-factor multiplier is a deliberate second weight: plants that run harder score higher, and low-utilization plants are down-weighted again. The efficiency term is a fuel-class weight in the numerator. A physical estimate from fuel burned would put conversion efficiency in the denominator and needs fuel consumption, which this extract does not have.
 
-Load factor is `Generation_GWh × 1000 / (Capacity_MW × 8760)`, clipped to [0.05, 1]. Generation is a multi-year mean: for each year the pipeline uses observed `generation_gwh_YYYY` when it is present and `estimated_generation_gwh_YYYY` only when that year's observed value is missing. Each plant also stores `generation_years_used`, `generation_year_first`, `generation_year_last`, `generation_estimated_years`, and `generation_source` (`observed`, `estimated`, `mixed`, or `missing`), so two means built on different windows stay visible. WRI annual figures may be a calendar, fiscal, or regulatory year; the mean does not re-align those definitions. `co2_intensity_inverse` is an inverted min-max of country CO₂ per capita, not a full ESG index. If `esg_country.csv` is present, the pipeline keeps the latest year per ISO-3 when a year or date column exists, and otherwise one row per ISO-3. The contract and the column sources are written to `run_metadata.json`. A missing commissioning year is left blank (it is not filled with 2000) and that plant is scored but not placed in a split.
+## Engineering weights
+
+These constants live in `run_pipeline.py`. They are fixed choices, not coefficients fitted to measured plant emissions. This version does not publish a sensitivity sweep. Changing a weight changes the index, so the R² below would no longer describe the model until the pipeline is trained again.
+
+| Weight | Value | Provenance |
+| --- | --- | --- |
+| Fuel factor | Coal 1.0, Gas 0.5, Oil 0.8, Hydro/Solar/Wind/Nuclear 0.0, any other fuel 0.3 | Relative class weight. Not an IPCC or UNFCCC emission factor. |
+| Efficiency weight | Coal/Oil 0.38, Gas 0.45, Nuclear 0.33, Hydro/Solar/Wind 1.0, any other fuel 0.4 | Numerator weight. An illustrative thermal-efficiency scale, not a measured heat rate. |
+| Age weight | `1 + 0.008 ×` years since commissioning, years clipped at 50, reference year 2023. A missing year stays 1.0 | Extra weight for older plants. |
+| CCS | 0 unless the row has `ccs_capture_rate` | This extract does not supply capture rates. |
+| Load factor | `Generation_GWh × 1000 / (Capacity_MW × 8760)`, clipped to [0.05, 1]. Missing capacity uses 0.5 | Second utilization weight, on purpose. |
+
+Generation is a multi-year mean: for each year the pipeline uses observed `generation_gwh_YYYY` when it is present and `estimated_generation_gwh_YYYY` only when that year's observed value is missing. Each plant also stores `generation_years_used`, `generation_year_first`, `generation_year_last`, `generation_estimated_years`, and `generation_source` (`observed`, `estimated`, `mixed`, or `missing`), so two means built on different windows stay visible. WRI annual figures may be a calendar, fiscal, or regulatory year; the mean does not re-align those definitions. `co2_intensity_inverse` is an inverted min-max of country CO₂ per capita, not a full ESG index. If `esg_country.csv` is present, the pipeline keeps the latest year per ISO-3 when a year or date column exists, and otherwise one row per ISO-3. The contract and the column sources are written to `run_metadata.json`. A missing commissioning year is left blank (it is not filled with 2000) and that plant is scored but not placed in a split.
 
 ## Hold-out metrics
 
@@ -58,7 +70,7 @@ The default confusion matrix is 1,830 true negatives, 759 false positives, 175 f
 
 Binary alerts are optional. The audit file is the top 3,500 plants by predicted proxy (`visualizations/risk_ranking_top10pct.csv`). Tiers use `universe_count` 34,936, so Critical is rank ≤ 350, High is rank ≤ 1,747, and Monitor in this file runs from rank 1,748 through 3,500.
 
-Headline comparison on the test cohort: Precision@10% **0.6590** (65.9%) versus **0.6098** (61.0%) when ranking by `Generation_norm`. Proxy R² **0.9287** versus **0.7048** for a generation-only linear model. The recall target of 80% holds on validation; the frozen threshold recalls **0.7196** (72.0%) on test. That gap is the cohort shift between older training plants and newer test plants.
+Headline comparison on the test cohort: Precision@10% **0.6590** (65.9%) versus **0.6098** (61.0%) when ranking by `Generation_norm`. That is a 4.9 percentage-point gap against generation ranking, not against a tabular EBM on this split. Proxy R² **0.9287** versus **0.7048** for a generation-only linear model. The R² is surrogate fit of the exposure index. The recall target of 80% holds on validation; the frozen threshold recalls **0.7196** (72.0%) on test. That gap is the cohort shift between older training plants and newer test plants.
 
 Thresholds are chosen on validation and frozen before test.
 
@@ -67,7 +79,7 @@ Thresholds are chosen on validation and frozen before test.
 | F1-optimal on the scaled score | 0.1548 | 0.5670 | 0.4783 | 0.5189 |
 | Recall ≥ 80% on validation | 0.1506 | 0.1973 | 0.7196 | 0.3096 |
 
-The recall target is met on validation. On the newer test cohort the frozen threshold recalls **0.7196**. The high-sensitivity operating point is in the table above; the audit decision uses Precision@10% and the ranked export. The operational confusion matrix is 1,242 true negatives, 1,347 false positives, 129 false negatives, and 331 true positives.
+The recall target is met on validation. On the newer test cohort the frozen threshold recalls **0.7196**, and test precision at that point is **0.1973**. That precision is the cost of the high-sensitivity cut: 1,347 of the positive calls on this cohort are false positives. The audit decision uses Precision@10% and the ranked export. The operational confusion matrix is 1,242 true negatives, 1,347 false positives, 129 false negatives, and 331 true positives. Labels for that cut are Lower Exposure and Higher Exposure. The binary label is a cut of the exposure index, not a physical emitter class.
 
 Governance status on this run is **ALERT** (PSI). The PSI chart compares the older training cohort with the newer test cohort. It is not continuous production monitoring, and it is not a conformity decision.
 

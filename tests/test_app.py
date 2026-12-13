@@ -58,3 +58,10 @@ class TestArtifactPaths:
     def test_viz_dir_under_project_root(self):
         assert VIZ_DIR == os.path.join(PROJECT_ROOT, "visualizations")
         assert os.path.basename(VIZ_DIR) == "visualizations"
+
+    def test_dashboard_labels_do_not_call_the_raw_score_normalized(self):
+        text = open(os.path.join(PROJECT_ROOT, "app.py"), encoding="utf-8").read()
+        assert "normalized" not in text.lower()
+        assert "Low Emitter" not in text and "High Emitter" not in text
+        assert "Exposure score (mean)" in text
+        assert "Predicted Exposure Score" in text

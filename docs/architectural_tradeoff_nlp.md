@@ -18,9 +18,9 @@ To integrate unstructured text data into the Explainable Boosting Machine (EBM),
 
 ## 7. Strategic Architecture: The Hybrid NLP Approach
 
-To balance operational efficiency with safety and compliance, this project moves beyond a simple "Black Box" approach. Instead, it implements a **Cascading Inference Strategy** for text analysis.
+This section is the production roadmap, not the current code. The repository trains TinyBERT on structured plant strings and does not implement a TF-IDF filter. The cascade below is the target architecture.
 
-### 7.1. The "Cascading Filter" Logic (TF-IDF + TinyBERT)
+### 7.1. Target: a cascading filter (TF-IDF + TinyBERT)
 
 We treat compute resources as a finite asset. The model processes text in two stages:
 
@@ -36,9 +36,9 @@ Activated only if Level 1 is inconclusive. It analyzes the text for subtle, cont
 - **Cost:** Measured Phase 2 TinyBERT p50 is 2.950 ms (p95 4.256 ms, p99 5.002 ms). Under the assumed 80% Phase 1 rate the weighted mean is 1.09 ms; the sum of p99 figures is 7.14 ms.
 - **Role:** Catches the "Unknown Unknowns."
 
-**Why this wins:** This hybrid approach captures 100% of known regulatory risks via Level 1, while providing the semantic intelligence of Deep Learning via Level 2, all while consuming a fraction of the energy of a pure LLM solution. *Note:* At **training** time the EBM may use all features (tabular + TF-IDF + TinyBERT) to learn interactions; the **cascading** (Level 1 → Level 2 only if needed) is an **inference-time** optimization for latency and compute.
+**Why this is the target:** In that design, a keyword layer would catch explicit terms and TinyBERT would run only when that layer is inconclusive. This repository does not train TF-IDF features and does not gate TinyBERT. A claim that Level 1 covers every known regulatory risk is not a measured result of this pilot.
 
-> *To optimize performance and operational sustainability, I designed a cascading inference architecture: First, a deterministic module (TF-IDF) scans reports for mandatory regulatory risk terms. This covers 80% of critical cases with near-zero computational cost and total explainability. Only if this module does not detect explicit risk do we activate the probabilistic module (TinyBERT) to semantically analyze the text and detect implicit or poorly worded risks. This ensures we never miss an obvious alert and reserve heavy computation only where it adds real marginal value.*
+> *The published text path is frozen TinyBERT on structured plant strings. A TF-IDF cascade is a design target, not this version. The 80% Phase 1 resolution in the latency benchmark is a design assumption, not measured production traffic.*
 
 ### 7.2. Operational Agility: "Hot-Patching" the Model
 

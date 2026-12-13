@@ -9,6 +9,10 @@ Pipeline: WRI Global Power Plant Database + ESG/country data → Explainable Boo
 
 **Primary entry point:** `run_pipeline.py` (run from project root). `notebooks/ebm_lora_pipeline.ipynb` is an archived draft and does not match the current split or feature set.
 
+**Current implementation:** Public-data industrial exposure ranking and explainable governance prototype. It scores WRI plants with an EBM that reproduces `emission_proxy_score`. TinyBERT embeds structured plant strings. This run has no maintenance logs, SCADA telemetry, or industrial fault records.
+
+**Production architecture roadmap:** Deterministic screening, operational data integration, real-time monitoring, safety controls, and human-authorised interventions. `docs/operational_playbook.md` and `docs/architectural_tradeoff_nlp.md` describe that target. They are not a list of features this repository implements.
+
 > *For the operator in regulated industrial operations, explainability is not an ML metric—it is a safety and compliance metric. I chose EBM because it allows an engineer to validate the physics of the model by looking at the behaviour curves, and even correct them manually if they contradict their experience. I prefer a model that a human can understand and control over a "black box" that is marginally more accurate but no one dares to use in safety-critical or cross-border deployments.*
 
 > *The published text path is frozen TinyBERT on structured plant strings (name, fuel, capacity, country). A TF-IDF cascade that scans maintenance reports is a design target, not this version. `benchmark_latency.py` times a proxy vectorizer. The 80% Phase 1 resolution in that benchmark is a design assumption, not measured production traffic.*
@@ -19,7 +23,7 @@ Pipeline: WRI Global Power Plant Database + ESG/country data → Explainable Boo
 
 ### Technical functionality
 
-The Streamlit application is a **real-time safety risk assessment dashboard**. It acts as a second opinion for plant operators by combining structured operational data with unstructured text.
+The Streamlit application is a **portfolio dashboard for the public-data prototype**. It ranks historical WRI plant records and explains the exposure index. It is not a real-time safety system and it does not ingest live operational text.
 
 1. **Data shown:** The ranking uses plant fields from the WRI extract (capacity, fuel, generation, commissioning year, country). The Screening tab embeds a free-text string with the same TinyBERT that was fit on structured plant descriptions. It does not read maintenance reports.
 2. **Risk processing:** v1 feeds TinyBERT principal components plus tabular features to an **Explainable Boosting Machine (EBM)**. There is no trained TF-IDF cascade in this version.
@@ -37,7 +41,7 @@ The Streamlit application is a **real-time safety risk assessment dashboard**. I
 
 ## Streamlit dashboard (`app.py`)
 
-**Title:** Industrial AI Governance Portal · Glass-Box Emission Risk Ranking  
+**Title:** Industrial AI Governance Portal · Glass-Box Exposure Ranking  
 **Run:** `streamlit run app.py` → http://127.0.0.1:8501
 
 Portfolio case study on **public WRI / World Bank / Kaggle data** — global ranking (CHN, IND, POL, etc.), sector-honest framing (not EU-only regulatory scope).
@@ -48,7 +52,7 @@ Portfolio case study on **public WRI / World Bank / Kaggle data** — global ran
 |-----|---------|
 | **Plants in export** | Rows after the fuel filter. The file holds **3,500** plants from a universe of **34,936** (`run_metadata.json`) |
 | **Critical Tier (Top 1%)** | `risk_rank` ≤ 350 (1% of 34,936) |
-| **Risk Score (mean, normalized)** | Mean `emission_proxy_score` — **not tonnes** |
+| **Exposure score (mean)** | Mean raw EBM `risk_score` on the filtered rows. Not scaled to 0–1 and not tonnes |
 | **Governance Status** | Parsed from `governance_drift_dashboard.html` (OK / WARN / **ALERT**) |
 
 ### Audit tiers (table + sidebar filter)
@@ -82,7 +86,7 @@ Collapsible **📋 Known limitations** documents: `Emission_ratio` stays out of 
 - **Exposure index:** `emission_proxy_score = generation × fuel factor × load factor × efficiency weight × age weight × (1 − CCS)`. `CO2_est` is the same series under the old name. Annual generation already includes utilization; the extra load-factor weight is intentional for this index and is not a second physical emission term. The efficiency weight sits in the numerator. A tonne estimate would need fuel consumed and would put efficiency in the denominator. This version does not report tonnes.
 - **Target-derived column (`Emission_ratio`):** `emission_proxy_score / country total` is written on the audit export. It is **not** an EBM feature unless `python run_pipeline.py --include-emission-ratio` is used. The default R² in [docs/evaluation.md](docs/evaluation.md) is without that column.
 - **Temporal split:** Train = commissioning year ≤ 2010 (10,661 plants). Validation = 2011–2015 (3,737 plants); the operating threshold **0.1506** is frozen here and is not refit on test. Test = year > 2015 (3,049 plants). The 17,489 plants with no commissioning year are scored for ranking only and stay out of train, validation, and test. A random 60/20/20 split is used only when the temporal cohorts are too small.
-- **Screening Scenario Simulation:** Free text is embedded with the same TinyBERT revision as training (`model_config.py`, optional `TINYBERT_REVISION`). The encoder saw structured plant strings, not maintenance reports. The tab is an embedding demonstration.
+- **Screening Scenario Simulation:** Free text is embedded with the same TinyBERT loader as training (`model_config.load_tinybert()`). The default revision is commit `6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837`. `TINYBERT_REVISION` overrides it. The tokenizer and the model must resolve to the same commit. The encoder saw structured plant strings, not maintenance reports. The tab is an embedding demonstration.
 
 ---
 

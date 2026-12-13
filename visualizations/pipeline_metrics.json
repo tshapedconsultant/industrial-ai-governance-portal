@@ -37,8 +37,8 @@
     ]
   ],
   "confusion_labels": [
-    "Low Emitter",
-    "High Emitter"
+    "Lower Exposure",
+    "Higher Exposure"
   ],
   "n_train": 10661,
   "n_val": 3737,

@@ -2,6 +2,10 @@
 
 **Scope.** This is a reusable Industrial AI Governance standard. The examples below are offshore assets and predictive maintenance. This repository applies the same ideas to a public-data emission-risk pilot (WRI plants, glass-box EBM).
 
+**Current implementation:** Public-data industrial exposure ranking and explainable governance prototype.
+
+**Production architecture roadmap:** Deterministic screening, operational data integration, real-time monitoring, safety controls, and human-authorised interventions. The sections below are that roadmap.
+
 The pilot code implements the temporal split, train-only preprocessing, EBM ranking, and a PSI dashboard (`run_pipeline.py`: warn 0.15, alert 0.25). It does not implement SCADA interlocks, conformal prediction, the `enterprise-ops` rollback CLI, or the sign-off block at the end of this file. Those items are the target standard, not features of this repo. This is not an EU AI Act conformity decision.
 
 **Example system in the standard:** tabular AI for predictive maintenance  
