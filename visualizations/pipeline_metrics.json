@@ -1,48 +1,59 @@
 {
-  "r2_train": 0.9223880498858,
-  "r2_test": 0.9335227226124646,
-  "gap_r2": -0.011134672726664574,
-  "rmse_test": 5.378449734134956,
-  "mae_test": 1.7900495099936304,
-  "precision_test_default": 0.9854916711445459,
-  "recall_test_default": 0.6101131071190952,
-  "f1_test": 0.7536470104787343,
-  "roc_auc_test": 0.48907611134320506,
-  "roc_auc_test_top25": 0.8016918469515466,
-  "average_precision": 0.9872617369381387,
-  "threshold_operational": 0.07373402181318857,
-  "precision_operational": 0.9852519459238017,
-  "recall_operational": 0.8000665335994678,
-  "f1_operational": 0.883054892601432,
+  "r2_train": 0.9208306484252359,
+  "r2_test": 0.9287298770995569,
+  "gap_r2": -0.007899228674321024,
+  "rmse_test": 72.77381234922223,
+  "mae_test": 28.83508774023479,
+  "precision_test_default": 0.27298850574712646,
+  "recall_test_default": 0.6195652173913043,
+  "f1_test": 0.37898936170212766,
+  "roc_auc_test": 0.7133020975028128,
+  "roc_auc_test_top25": 0.9467357733802896,
+  "average_precision": 0.5810650266515168,
+  "threshold_operational": 0.15064740365257726,
+  "precision_operational": 0.19725864123957093,
+  "recall_operational": 0.7195652173913043,
+  "f1_operational": 0.30963517305893357,
   "governance_status": "ALERT",
   "temporal_cutoff": 2015,
   "confusion_matrix_default": [
     [
-      16,
-      27
+      1830,
+      759
     ],
     [
-      1172,
-      1834
+      175,
+      285
     ]
   ],
   "confusion_matrix_operational": [
     [
-      7,
-      36
+      1242,
+      1347
     ],
     [
-      601,
-      2405
+      129,
+      331
     ]
   ],
   "confusion_labels": [
     "Low Emitter",
     "High Emitter"
   ],
+  "n_train": 10661,
+  "n_val": 3737,
   "n_test": 3049,
-  "n_test_positive": 3006,
-  "binary_definition": "High emitter = CO2_est above universe median",
+  "n_test_positive": 460,
+  "positive_prevalence": 0.15086913742210561,
+  "precision_at_10": 0.659016393442623,
+  "recall_at_10": 0.659016393442623,
+  "baseline_generation_precision_at_10": 0.6098360655737705,
+  "r2_generation_baseline": 0.7048284066916264,
+  "r2_val": 0.9236062363004621,
+  "binary_definition": "High emitter = CO2_est at or above the training-split median of the engineering proxy",
+  "target_definition": "CO2_est is an engineering proxy from generation, capacity, fuel, and age. R2 measures surrogate fit of that formula, not measured plant emissions.",
+  "threshold_source": "validation",
+  "score_scale": "minmax of training predictions",
   "with_bert": true,
   "embeddings_mode": "with_bert",
   "bert_ebm_ablation": {
@@ -56,10 +67,10 @@
     },
     "with_bert": {
       "label": "EBM + TinyBERT (bert_0..bert_9 via PCA)",
-      "precision_default": 0.9854916711445459,
-      "precision_operational_80": 0.9852519459238017,
-      "average_precision": 0.9872617369381387,
-      "r2_test": 0.9335227226124646,
+      "precision_default": 0.27298850574712646,
+      "precision_operational_80": 0.19725864123957093,
+      "average_precision": 0.5810650266515168,
+      "r2_test": 0.9287298770995569,
       "note": "Latest pipeline run (this execution)."
     }
   },
@@ -68,21 +79,21 @@
     "python_version": "3.12.10",
     "platform": "Windows-11-10.0.26300-SP0",
     "phase1_tfidf": {
-      "p50_ms": 0.2686000079847872,
-      "p95_ms": 0.8011199897737242,
-      "p99_ms": 1.6345289864693764,
+      "p50_ms": 0.500550000651856,
+      "p95_ms": 1.4992299989899038,
+      "p99_ms": 2.1400329969037557,
       "iterations": 1000
     },
     "phase2_tinybert": {
-      "p50_ms": 4.027449991554022,
-      "p95_ms": 5.563250006525777,
-      "p99_ms": 5.924109996994957,
+      "p50_ms": 2.9496999995899387,
+      "p95_ms": 4.255730000659241,
+      "p99_ms": 5.00183700081834,
       "iterations": 50,
       "warmup_iterations": 5
     },
-    "cascading_weighted_mean_ms": 1.0740900062955914,
-    "sum_of_p99_components_ms": 7.558638983464334,
+    "cascading_weighted_mean_ms": 1.0904900005698437,
+    "sum_of_p99_components_ms": 7.141869997722096,
     "phase1_flag_rate_assumed": 0.8,
-    "notes": "Phase 1 latency benchmarked on synthetic red-flag vocabulary; production vocabulary may differ. Phase 2 uses prajjwal1/bert-tiny (4.4M params), frozen, CPU inference. Cascading weighted mean assumes the configured P1_FLAG_RATE of cases resolve at Phase 1; calibrate against real traffic in production."
+    "notes": "Phase 1 is a proxy TF-IDF vectorizer on example plant strings, not a trained cascade. The 80% Phase 1 resolution rate is assumed, not measured traffic. Phase 2 uses prajjwal1/bert-tiny, frozen, CPU inference. The pipeline itself trains and scores TinyBERT embeddings only."
   }
 }

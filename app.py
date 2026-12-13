@@ -25,6 +25,8 @@ EBM_PATH = os.path.join(VIZ_DIR, "ebm_model.joblib")
 FEATURES_PATH = os.path.join(VIZ_DIR, "ebm_feature_names.json")
 DEFAULT_ROW_PATH = os.path.join(VIZ_DIR, "ebm_default_row.json")
 METRICS_JSON = os.path.join(VIZ_DIR, "pipeline_metrics.json")
+RUN_METADATA = os.path.join(VIZ_DIR, "run_metadata.json")
+FEATURE_ROWS_PATH = os.path.join(VIZ_DIR, "ebm_feature_rows.csv")
 
 FEATURE_TO_ACTION = {
     "Fuel_Gas": "Combustion tuning audit",
@@ -33,7 +35,8 @@ FEATURE_TO_ACTION = {
     "Emission_ratio": "Inspect flaring / outlier plant vs country",
     "Capacity_norm": "Review capacity utilization and load factor",
     "Generation_norm": "Maintenance reprioritization; stress check",
-    "ESG_norm": "Country-level ESG / policy context",
+    "ESG_norm": "Country CO2-per-capita context (legacy name)",
+    "co2_intensity_inverse": "Inverted country CO2 per capita; not a full ESG index",
     "commissioning_year": "Age-based degradation; retrofit review",
     "CO2_per_capita": "Review country-level emissions context",
     "Total_Emissions": "Compare plant vs national emissions baseline",
@@ -55,7 +58,15 @@ TIER_CHOICES = [TIER_CRITICAL, TIER_HIGH, TIER_MONITOR]
 
 
 def _infer_n_total(ranking_df: pd.DataFrame) -> int:
-    """CSV is the top 10% export; infer full scored universe (≈ len × 10)."""
+    """Scored universe from run_metadata.json. The ranking CSV is truncated, so len×10 is only a fallback."""
+    if os.path.isfile(RUN_METADATA):
+        try:
+            with open(RUN_METADATA, "r", encoding="utf-8") as handle:
+                count = int(json.load(handle).get("universe_count") or 0)
+            if count > 0:
+                return count
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            pass
     return int(len(ranking_df) * 10)
 
 
@@ -254,6 +265,32 @@ def _build_feature_row_from_ranking(
     return aligned
 
 
+@st.cache_data
+def _load_feature_rows(path: str, mtime: float) -> pd.DataFrame:
+    table = pd.read_csv(path)
+    if "gppd_idnr" in table.columns:
+        table = table.drop_duplicates("gppd_idnr").set_index(table["gppd_idnr"].astype(str))
+    return table
+
+
+def _feature_row_for_plant(plant_row: pd.Series, feature_names: list, default_row: dict):
+    """Use the exported EBM row for this gppd_idnr. Fall back to medians when that file is absent."""
+    gid = plant_row.get("gppd_idnr") if hasattr(plant_row, "get") else None
+    if gid is not None and pd.notna(gid) and os.path.isfile(FEATURE_ROWS_PATH):
+        table = _load_feature_rows(FEATURE_ROWS_PATH, os.path.getmtime(FEATURE_ROWS_PATH))
+        key = str(gid)
+        if key in table.index:
+            saved = table.loc[key]
+            if isinstance(saved, pd.DataFrame):
+                saved = saved.iloc[0]
+            aligned = {name: float(default_row.get(name, 0.0)) for name in feature_names}
+            for name in feature_names:
+                if name in saved.index and pd.notna(saved[name]):
+                    aligned[name] = float(saved[name])
+            return aligned, True
+    return _build_feature_row_from_ranking(plant_row, feature_names, default_row), False
+
+
 def _ebm_local_contributions(ebm, X_pred: pd.DataFrame, feature_names: list, risk: float):
     """Top local EBM contributions (same parsing logic as Screening tab)."""
     contrib = None
@@ -322,7 +359,7 @@ _artifact_stamp = max(
 )
 _op_thresh = (_sidebar_metrics or {}).get("threshold_operational")
 _op_thresh_txt = f"{_op_thresh:.4f}" if isinstance(_op_thresh, (int, float)) else "—"
-st.sidebar.caption(f"Pipeline v1.0 | Operational threshold {_op_thresh_txt} (Recall ≥80%)")
+st.sidebar.caption(f"Pipeline v1.0 | Operational threshold {_op_thresh_txt} (chosen on validation for recall ≥80%)")
 st.sidebar.warning(
     "Risk score is a **model-derived proxy** on an engineering scale (CO₂_est from capacity, fuel, "
     "generation). **Not measured tCO₂/year.** Calibrate against measured plant data before operational use."
@@ -369,9 +406,9 @@ tier_filter = st.sidebar.multiselect(
     options=TIER_CHOICES,
     default=TIER_CHOICES,
     help=(
-        f"Inferred universe N≈{n_total} (10% export). "
+        f"Universe N={n_total} from run_metadata.json. "
         f"Critical: rank≤{critical_max_rank} (top 1%); High: rank≤{high_max_rank} (top 5%); "
-        "Monitor: remainder of top 10%."
+        "Monitor: later ranks in this 3,500-plant export."
     ),
 )
 if tier_filter and "Tier" in df_filtered.columns:
@@ -395,9 +432,9 @@ _gov_label, _gov_delta_color = _governance_metric_display(_gov_status)
 col1, col2, col3, col4 = st.columns(4)
 with col1:
     st.metric(
-        "Plants in Top 10% Risk Tier",
+        "Plants in export",
         f"{len(df_filtered)}",
-        help=f"Rows in this export after fuel filter (full export ≈ top 10% of N≈{n_total}).",
+        help=f"Rows after the fuel filter. The file holds 3,500 plants: all Critical, all High, and Monitor through that rank (universe {n_total}).",
     )
 with col2:
     st.metric(
@@ -487,10 +524,16 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
 # Tab 1: Ranked audit list with Tier column (display only)
 with tab1:
     st.subheader("🚨 Glass-Box Risk Ranking — Audit Prioritization")
+    _export_max = int(df["risk_rank"].max()) if "risk_rank" in df.columns and len(df) else 0
+    st.info(
+        f"Export of {_export_max:,} plants from a universe of {n_total:,}: "
+        f"all Critical (rank ≤ {critical_max_rank}), all High (rank ≤ {high_max_rank}), "
+        f"and Monitor through rank {_export_max:,}."
+    )
     st.caption(
-        f"N≈{n_total} inferred · 🔴 Critical: rank≤{critical_max_rank} (1%) · "
-        f"🟠 High: rank≤{high_max_rank} (5%) · 🟡 Monitor: remainder of top 10%. "
-        "Ordinal ranking aligns with known public WRI plants (Datang Tuoketuo, Bełchatów, Mundra); scores are not calibrated tonnes."
+        f"🔴 Critical: rank≤{critical_max_rank} (1%) · "
+        f"🟠 High: rank≤{high_max_rank} (5%) · 🟡 Monitor: rank {high_max_rank + 1}–{_export_max:,}. "
+        "Ordinal ranking aligns with public WRI plants (Datang Tuoketuo, Bełchatów, MUNDRA TPP); scores are the engineering proxy, not calibrated tonnes."
     )
     display_df = _tier_display_order(df_view)
     if "risk_score" in display_df.columns:
@@ -543,7 +586,8 @@ with tab2:
 
 # Tab 3: Governance & Drift — embed HTML dashboard generated by run_pipeline (PSI + prediction histograms)
 with tab3:
-    st.subheader("🕵️ Data Drift (PSI) & Prediction Drift Monitoring")
+    st.subheader("🕵️ Cohort drift (PSI) — training plants vs newer test plants")
+    st.caption("This compares the temporal cohorts used to fit and hold out the model. It is not continuous production monitoring.")
     if os.path.isfile(GOV_HTML):
         with open(GOV_HTML, "r", encoding="utf-8") as f:
             html_content = f.read()
@@ -555,13 +599,9 @@ with tab3:
 with tab4:
     st.subheader("🔍 Why this score — Local EBM explanation")
     st.caption(
-        "Re-scored with the feature set in `ebm_feature_names.json`. **Fuel** one-hot "
-        "comes from the export when that column exists; remaining inputs "
-        "(including `bert_0..bert_9`, `Capacity_norm` and `Generation_norm`) "
-        "fall back to `ebm_default_row.json`. "
-        "**Trust `Listed risk_score` for ranking decisions** — the re-score is shown "
-        "to expose which features dominate the EBM's local contribution, not to "
-        "replace the full pipeline scoring."
+        "When `ebm_feature_rows.csv` contains this plant's `gppd_idnr`, the explanation uses that exact EBM row. "
+        "Otherwise Fuel is taken from the ranking export and the remaining inputs fall back to training medians. "
+        "Listed risk_score is the score from the full pipeline export."
     )
     artifacts_rank = _load_artifacts(_artifact_stamp)
     if artifacts_rank[0] is None:
@@ -580,7 +620,11 @@ with tab4:
             ]
             plant_idx = st.selectbox("Plant to explain", range(len(plant_labels)), format_func=lambda i: plant_labels[i])
             plant_row = df_view.iloc[plant_idx]
-            row_aligned = _build_feature_row_from_ranking(plant_row, feature_names_rank, default_row_rank)
+            row_aligned, used_exact_row = _feature_row_for_plant(plant_row, feature_names_rank, default_row_rank)
+            if used_exact_row:
+                st.caption("Explanation row: exported feature vector for this gppd_idnr.")
+            else:
+                st.caption("Exact feature row not found. This explanation uses training medians plus Fuel, so it is not the full plant vector.")
             X_rank = pd.DataFrame([row_aligned])[feature_names_rank]
             risk_rank = float(ebm_rank.predict(X_rank)[0])
             listed_score = float(plant_row["risk_score"]) if "risk_score" in plant_row.index else None
@@ -618,7 +662,11 @@ def _load_bert():
 with tab5:
     st.subheader("🔬 Screening Scenario Simulation")
     st.caption("Uses the same PCA transform as training: raw BERT embeddings → 10 PCs (bert_0..bert_9) → EBM.")
-    st.info("**Disclaimer:** This tool uses **partial inputs** (text + median tabular defaults). It is for **early screening only**, not full live inference. Do not overinterpret single scores; use the risk ranking and audit list for operational decisions.")
+    st.info(
+        "**Embedding demonstration.** TinyBERT was trained on structured plant strings "
+        "(name, fuel, capacity, country), not on maintenance reports. Free text here shows how an embedding moves the surrogate score. "
+        "It is not a detector of operational faults. Tabular inputs other than the text embedding stay at training medians."
+    )
     artifacts = _load_artifacts(_artifact_stamp)
     if artifacts[0] is None:
         st.warning(
@@ -782,13 +830,13 @@ Para decisiones de auditoría se recomienda el **ranking por regresión** (pesta
             _thr_txt = f"{_thr:.4f}" if isinstance(_thr, (int, float)) else "—"
             st.markdown(
                 f"""
-**Qué mide el R²:** proporción de varianza de **CO₂_est** (fórmula de ingeniería: generación, factor de combustible, carga, eficiencia y edad) explicada por el EBM en el test temporal.
+**Qué mide el R²:** ajuste del EBM al proxy de ingeniería (generación, combustible, carga, eficiencia y edad). En test es **{metrics_data["r2_test"]:.4f}**, frente a **{metrics_data.get("r2_generation_baseline", float("nan")):.4f}** de un modelo lineal solo con generación.
 
-**Esta corrida** (`{metrics_data.get("embeddings_mode", "—")}`): R² train **{metrics_data["r2_train"]:.4f}**, test **{metrics_data["r2_test"]:.4f}**, gap train−test **{metrics_data["gap_r2"]:.4f}**.
+**Precision@10%:** **{metrics_data.get("precision_at_10", float("nan")):.1%}** del ranking del proxy, frente a **{metrics_data.get("baseline_generation_precision_at_10", float("nan")):.1%}** ordenando solo por generación.
 
-**`Emission_ratio` no está en el modelo** de esta ejecución. El pipeline la calcula y la exporta para auditoría; solo entra en el EBM con `--include-emission-ratio`. El R² sigue siendo alto porque **CO₂_est** es una función de generación, capacidad, combustible y edad, y esas variables siguen en la matriz. No es análogo a un R² alto en churn o marketing.
+**Cohorte:** el umbral **{_thr_txt}** se elige para recall ≥ 80 % en validación. En el test más nuevo ese mismo umbral recuerda **{metrics_data.get("recall_operational", float("nan")):.1%}**. Esa caída es la deriva entre cohortes.
 
-**Uso:** priorizar auditorías con el **top 10 % por `risk_score`**, no con el R² aislado. Umbral operativo (Recall ≥ 80 %): **{_thr_txt}**.
+**Uso:** la lista de auditoría es el export de 3.500 plantas (Critical, High y Monitor). Prevalencia positiva en test: **{metrics_data.get("positive_prevalence", float("nan")):.1%}**.
                 """
             )
 

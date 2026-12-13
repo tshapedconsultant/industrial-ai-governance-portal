@@ -27,13 +27,13 @@ We treat compute resources as a finite asset. The model processes text in two st
 **Level 1: Deterministic Layer (TF-IDF / Rules)**  
 Scans for a customizable "Red Flag" vocabulary (e.g., *leak*, *corrosion*, *immediate stop*).
 
-- **Cost:** Measured Phase 1 TF-IDF p50 is 0.269 ms (p95 0.801 ms, p99 1.635 ms). See [evaluation.md](evaluation.md).
+- **Cost:** Measured Phase 1 proxy TF-IDF p50 is 0.501 ms (p95 1.499 ms, p99 2.140 ms). The vectorizer and the 80% resolution rate are a benchmark assumption, not the trained pipeline. See [evaluation.md](evaluation.md).
 - **Role:** Guarantees compliance. If a forbidden word appears, the risk flag is raised immediately.
 
 **Level 2: Semantic Layer (TinyBERT Embeddings)**  
 Activated only if Level 1 is inconclusive. It analyzes the text for subtle, context-based risks (e.g., sarcasm, negation, or vague descriptions of failure).
 
-- **Cost:** Measured Phase 2 TinyBERT p50 is 4.027 ms (p95 5.563 ms, p99 5.924 ms). Weighted cascade mean at 80% Phase 1 is 1.07 ms; combined p99 is 7.56 ms.
+- **Cost:** Measured Phase 2 TinyBERT p50 is 2.950 ms (p95 4.256 ms, p99 5.002 ms). Under the assumed 80% Phase 1 rate the weighted mean is 1.09 ms; the sum of p99 figures is 7.14 ms.
 - **Role:** Catches the "Unknown Unknowns."
 
 **Why this wins:** This hybrid approach captures 100% of known regulatory risks via Level 1, while providing the semantic intelligence of Deep Learning via Level 2, all while consuming a fraction of the energy of a pure LLM solution. *Note:* At **training** time the EBM may use all features (tabular + TF-IDF + TinyBERT) to learn interactions; the **cascading** (Level 1 → Level 2 only if needed) is an **inference-time** optimization for latency and compute.
@@ -80,7 +80,7 @@ the operator has senior engineers with decades of experience in the plants. They
 | **Methodology** | Deep Learning (Transformer-based). Converts text into dense vectors based on semantic meaning. | Frequency-based. Counts keyword occurrences and weights them by rarity. |
 | **Intelligence** | **High.** Understands that *"leak"* ≈ *"spill"* and detects negation (e.g., *"not safe"* is negative). | **Low.** Only recognizes exact matches. Sees *"safe"* and *"not safe"* as sharing the same keyword. |
 | **Explainability** | **Modular.** We know *which* vector dimension impacts the model, but the specific word trigger is opaque without extra tools. | **Absolute.** We know exactly which word (e.g., *"corrosion"*) triggered the alert. |
-| **Compute Cost** | **Low (Green AI).** Phase 2 p50 4.027 ms on CPU. Requires `torch`. | **Negligible.** Phase 1 p50 0.269 ms. Pure algebra. |
+| **Compute Cost** | **Low (Green AI).** Phase 2 p50 2.950 ms on CPU. Requires `torch`. | **Negligible.** Phase 1 proxy p50 0.501 ms. The cascade rate is assumed. |
 | **Dependencies** | Heavy (`transformers`, `torch`). | Light (`scikit-learn`). |
 
 ---

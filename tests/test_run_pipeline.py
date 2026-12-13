@@ -64,16 +64,16 @@ class TestLoadCountry:
     def test_fallback_when_file_missing(self, sample_plant_df):
         country_df = rp.load_country("/nonexistent/path.csv", sample_plant_df)
         assert "country" in country_df.columns
-        assert "ESG_norm" in country_df.columns
-        assert (country_df["ESG_norm"] == 0.5).all()
+        assert "co2_intensity_inverse" in country_df.columns
+        assert (country_df["co2_intensity_inverse"] == 0.5).all()
 
     def test_with_kaggle_file(self, sample_plant_df, tiny_co2_csv):
         country_df = rp.load_country(tiny_co2_csv, sample_plant_df)
         # Must have country_long to merge; merge is inner so we need matching names
         if "country_long" in sample_plant_df.columns:
             assert len(country_df) >= 0
-            assert "ESG_norm" in country_df.columns
-            assert "Total_Emissions" in country_df.columns or "ESG_norm" in country_df.columns
+            assert "co2_intensity_inverse" in country_df.columns
+            assert "Total_Emissions" in country_df.columns or "co2_intensity_inverse" in country_df.columns
 
 
 class TestCleanPlant:
@@ -110,11 +110,12 @@ class TestAddCommissioningYear:
         assert out["commissioning_year"].min() >= 1950
         assert out["commissioning_year"].max() <= rp.CURRENT_YEAR_REF
 
-    def test_fills_missing_with_2000(self, sample_plant_df_renamed):
+    def test_leaves_missing_year_blank(self, sample_plant_df_renamed):
         df = sample_plant_df_renamed.copy()
         df["commissioning_year"] = [np.nan, 2015]
         out = rp.add_commissioning_year(df)
-        assert out["commissioning_year"].notna().all()
+        assert pd.isna(out["commissioning_year"].iloc[0])
+        assert out["commissioning_year"].iloc[1] == 2015
 
 
 class TestCo2Engineering:
@@ -136,6 +137,25 @@ class TestCo2Engineering:
         out = rp.co2_engineering(row)
         assert isinstance(out, (int, float, np.floating))
         assert out >= 0
+
+    def test_load_factor_converts_gwh_and_mw(self):
+        # 500 MW generating 2,100 GWh: 2100 * 1000 / (500 * 8760) ≈ 0.4795
+        factor = rp.annual_load_factor(2100.0, 500.0)
+        assert factor == pytest.approx(2100.0 * 1000.0 / (500.0 * 8760.0))
+        assert 0.47 < factor < 0.49
+
+
+class TestAnnualGeneration:
+    def test_prefers_observed_over_estimated_for_the_same_year(self):
+        frame = pd.DataFrame({
+            "generation_gwh_2017": [100.0, np.nan],
+            "estimated_generation_gwh_2017": [999.0, 40.0],
+            "generation_gwh_2018": [200.0, np.nan],
+            "estimated_generation_gwh_2018": [888.0, np.nan],
+        })
+        out = rp.annual_generation_gwh(frame)
+        assert out.iloc[0] == pytest.approx(150.0)
+        assert out.iloc[1] == pytest.approx(40.0)
 
 
 class TestBuildTextColumn:
@@ -181,6 +201,12 @@ class TestBuildFeatureMatrix:
     def test_include_emission_ratio_flag(self, sample_merged_df):
         _X, _y, feats = rp.build_feature_matrix(sample_merged_df, [], include_emission_ratio=True)
         assert "Emission_ratio" in feats
+        assert "co2_intensity_inverse" in feats
+
+    def test_aliases_legacy_esg_norm(self, sample_merged_df):
+        _X, _y, feats = rp.build_feature_matrix(sample_merged_df, [])
+        assert "co2_intensity_inverse" in feats
+        assert "ESG_norm" not in feats
 
 
 class TestTemporalSplit:

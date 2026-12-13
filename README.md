@@ -27,9 +27,9 @@ The Streamlit application is a **real-time safety risk assessment dashboard**. I
 
 ### Business value for the operator (case-study framing)
 
-- **Safety first:** On the published hold-out (31,887 train / 3,049 test, 2015 cutoff), the recall-oriented threshold is **0.0737** (recall 0.8001, precision 0.9853, F1 0.8831). The audit list itself is the top 10% by predicted CO₂, not a binary label.
+- **Safety first:** Precision@10% of the proxy ranking is **65.9%**, against **61.0%** when ranking by generation alone. R² of the proxy on test is **0.9287**, against **0.7048** for a generation-only linear model. The recall target of 80% is met on validation; the same frozen threshold recalls **72.0%** on the newer test cohort. The audit file holds the top **3,500** plants of 34,936: every Critical plant, every High plant, and Monitor through rank 3,500.
 - **Engineer trust (glass-box AI):** Unlike black-box deep learning, the EBM provides **local feature importance** per prediction. Field engineers can validate the logic behind each alert.
-- **Governance-ready & efficient:** PCA-compressed embeddings and CPU-friendly EBM keep the stack lightweight for edge or low-connectivity sites; map outputs to the operator's jurisdiction (AI Act, sector HSE, internal model risk). Measured CPU latency: Phase 1 TF-IDF p50 **0.269 ms** (p95 0.801 ms, p99 1.635 ms); Phase 2 TinyBERT p50 **4.027 ms** (p95 5.563 ms, p99 5.924 ms); weighted cascade mean at 80% Phase 1 **1.07 ms**; combined p99 **7.56 ms**.
+- **Governance-ready & efficient:** PCA-compressed embeddings and CPU-friendly EBM keep the stack lightweight for edge or low-connectivity sites; map outputs to the operator's jurisdiction (AI Act, sector HSE, internal model risk). Measured CPU latency: Phase 1 proxy TF-IDF p50 **0.501 ms** (p95 1.499 ms, p99 2.140 ms); Phase 2 TinyBERT p50 **2.950 ms** (p95 4.256 ms, p99 5.002 ms). The 80% Phase 1 rate is assumed, not measured traffic; under that assumption the weighted mean is **1.09 ms** and the sum of p99 figures is **7.14 ms**.
 
 *Hold-out figures and the feature list: [docs/evaluation.md](docs/evaluation.md).*
 
@@ -68,12 +68,12 @@ Column **`Tier`** is shown between `Plant_Name` and `country` (display only; CSV
 1. **Risk Ranking** — filtered table with `risk_score` gradient  
 2. **Risk Distribution** — top 20 bar chart + caption (ordinal ranking checked against public WRI plants Datang Tuoketuo, Bełchatów, and Mundra; not calibrated tonnes)  
 3. **Governance & Drift** — embedded PSI / prediction drift HTML  
-4. **Why this score** — select a plant such as Datang Tuoketuo, Bełchatów, or Mundra → `ebm.explain_local` + suggested actions (training defaults from `ebm_default_row.json`; `Emission_ratio` is not a model feature). Bełchatów and Datang Tuoketuo power station are in the current top 10% export.  
+4. **Why this score** — select a plant such as Datang Tuoketuo, Bełchatów, or MUNDRA TPP → `ebm.explain_local` on the exported feature row (`ebm_feature_rows.csv`) when that `gppd_idnr` is present. Bełchatów is rank 6, Datang Tuoketuo power station is rank 17, and MUNDRA TPP is rank 18 in the 3,500-row export.  
 5. **Screening Scenario Simulation** — text → TinyBERT → PCA → EBM (unchanged pipeline artifacts)
 
 ### Sidebar: Known limitations
 
-Collapsible **📋 Known limitations** documents: `Emission_ratio` stays out of the EBM unless `--include-emission-ratio` is set, unitless `risk_score`, frozen TinyBERT, public data sources — see expander in app for full text. Hold-out R² on the published run is **0.9224** train / **0.9335** test (gap **−0.0111**). Largest term: `Generation_norm` at **18.6%**.
+Collapsible **📋 Known limitations** documents: `Emission_ratio` stays out of the EBM unless `--include-emission-ratio` is set, unitless `risk_score`, frozen TinyBERT, public data sources — see expander in app for full text. Hold-out R² on the published run is **0.9208** train / **0.9236** validation / **0.9287** test (gap train−test **−0.0079**). That R² is surrogate fit of the engineering proxy. Largest term: `Generation_norm` at **26.6%**.
 
 ---
 
@@ -109,7 +109,7 @@ industrial-ai-governance-portfolio/
 | Level      | Variables |
 |-----------|-----------|
 | **Plant** | `country`, `primary_fuel` / `Fuel`, `capacity_mw` / `Capacity`, `generation_gwh` / `Generation`, `CO2_est` |
-| **Country** | `Country`, `ESG_score`, `Total_Emissions` (or `CO2_total`), `ESG_norm` |
+| **Country** | `country`, `Total_Emissions`, `CO2_per_capita`, `co2_intensity_inverse` (inverted CO₂ per capita, not a full ESG index). Optional `esg_country.csv` is merged when it sits next to the Kaggle file. |
 | **Merged** | `Emission_ratio` = CO2_est / exogenous country total (Kaggle `Total_Emissions`; no sum of CO2_est) |
 
 The notebook normalizes common column-name variants (e.g. WRI lowercase vs World Bank).
@@ -192,7 +192,7 @@ Place all files in the **project root** (same folder as `run_pipeline.py`). If W
    - **Governance & drift dashboard:** data drift (PSI per feature) and prediction drift (train vs test); status OK/WARN/ALERT; saved as `visualizations/governance_drift_dashboard.html`.  
    - **Risk ranking (regression-based):** top 10% of plants by predicted CO2 (`risk_score`) for audit prioritization; saved as `visualizations/risk_ranking_top10pct.csv`. Prefer this over binary red/green labels (see [docs/evaluation.md](docs/evaluation.md)).  
    - Other Plotly plots and saved HTML in `visualizations/`.  
-   - **Evaluation:** hold-out metrics, the 0.0737 operating point, and CPU latency are in [docs/evaluation.md](docs/evaluation.md) (not in the notebook).
+   - **Evaluation:** hold-out metrics, the 0.1506 operating point, and CPU latency are in [docs/evaluation.md](docs/evaluation.md) (not in the notebook).
 
 6. **Streamlit dashboard**  
    ```bash

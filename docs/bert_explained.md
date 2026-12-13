@@ -66,7 +66,7 @@ So:
 
 - **BERT** → 128-dim vector per plant (semantic embedding).
 - **PCA** → 10-dim vector per plant (bert_0..bert_9).
-- **EBM** → uses these 10 plus 21 tabular columns (31 features in total) to predict CO2_est. `Emission_ratio` is not included unless `--include-emission-ratio` is set. On the published run the largest term is `Generation_norm` at 18.6%. Hold-out metrics and CPU latency are in [evaluation.md](evaluation.md).
+- **EBM** → uses these 10 plus 21 tabular columns (31 features in total) to predict the engineering proxy `CO2_est`. `Emission_ratio` is not included unless `--include-emission-ratio` is set. On the published run the largest term is `Generation_norm` at 26.6%. Hold-out metrics and CPU latency are in [evaluation.md](evaluation.md). The text the encoder sees in training is a structured plant string, not a maintenance report.
 
 The fitted **PCA object** is saved as `visualizations/pca_adapter.joblib` so the **same** transform is used at training time and in the Streamlit app (Screening Scenario Simulation).
 

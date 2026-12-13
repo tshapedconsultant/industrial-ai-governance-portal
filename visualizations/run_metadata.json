@@ -1,0 +1,10 @@
+{
+  "universe_count": 34936,
+  "top10_count": 3494,
+  "export_rows": 3500,
+  "target_definition": "CO2_est is an engineering proxy, not measured plant emissions.",
+  "generation_rule": "For each year, observed generation_gwh_YYYY is used when present; estimated_generation_gwh_YYYY is used only when that year's observed value is missing. Generation is the mean across years. WRI annual figures may be calendar, fiscal, or regulatory years.",
+  "load_factor": "Generation_GWh * 1000 / (Capacity_MW * 8760), clipped to [0.05, 1]",
+  "co2_intensity_inverse": "Inverted min-max of country CO2 per capita. Not a full ESG index.",
+  "export_note": "Top 3500 plants: all Critical (rank <= 1%), all High (rank <= 5%), and Monitor through rank 3500."
+}

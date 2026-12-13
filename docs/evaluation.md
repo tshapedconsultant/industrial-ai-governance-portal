@@ -12,53 +12,66 @@ The `tabular_only` block still stored in the JSON is an older reference row. It 
 
 | Item | Value |
 | --- | --- |
-| Train | 31,887 plants with `commissioning_year` ≤ 2015 |
-| Test | 3,049 newer plants |
+| Train | 10,661 plants with `commissioning_year` ≤ 2010 |
+| Validation | 3,737 plants with 2010 < `commissioning_year` ≤ 2015 (threshold only; not used to fit) |
+| Test | 3,049 plants with `commissioning_year` > 2015 |
+| Scored, unlabeled | 17,489 plants with no commissioning year (not in train, validation, or test) |
+| Universe | 34,936 plants (`visualizations/run_metadata.json`) |
 | Features | 31: `bert_0`…`bert_9` plus 21 tabular columns |
-| Tabular columns | `Capacity_norm`, `Generation_norm`, `ESG_norm`, fuel indicators, `CO2_per_capita`, `Total_Emissions`, `commissioning_year` |
+| Tabular columns | `Capacity_norm`, `Generation_norm`, `co2_intensity_inverse`, fuel indicators, `CO2_per_capita`, `Total_Emissions`, `commissioning_year` |
 | Excluded by default | `Emission_ratio` (`CO2_est` / country total) |
-| Largest term | `Generation_norm`, 18.6% of absolute term importance |
+| Largest term | `Generation_norm`, 26.6% of absolute term importance |
 
 No single term exceeds 90% of importance.
 
+`CO2_est` is an engineering proxy: generation × fuel factor × load factor × efficiency × age degradation × (1 − CCS). It is not a measured tCO₂ label. R² is how well the EBM reproduces that formula. The same inputs (generation, capacity, fuel, age) are features, so a high R² is surrogate fit.
+
+Load factor is `Generation_GWh × 1000 / (Capacity_MW × 8760)`, clipped to [0.05, 1]. Generation is a multi-year mean: for each year the pipeline uses observed `generation_gwh_YYYY` when it is present and `estimated_generation_gwh_YYYY` only when that year's observed value is missing. WRI annual figures may be a calendar, fiscal, or regulatory year; the mean does not re-align those definitions. `co2_intensity_inverse` is an inverted min-max of country CO₂ per capita, not a full ESG index. A missing commissioning year is left blank (it is not filled with 2000) and that plant is scored but not placed in a split.
+
 ## Hold-out metrics
 
-| Metric | Train | Test |
-| --- | --- | --- |
-| R² | 0.9224 | 0.9335 |
-| RMSE | 10.8084 | 5.3784 |
-| MAE | 2.7853 | 1.7900 |
-| Gap (train − test) | −0.0111 | — |
-| Precision (predicted CO₂_est vs universe median) | — | 0.9855 |
-| Recall (same rule) | — | 0.6101 |
-| F1 | — | 0.7536 |
-| ROC-AUC (median label) | — | 0.4891 |
-| ROC-AUC (top 25% label) | — | 0.8017 |
-| Average precision | — | 0.9873 |
-| Governance status | — | ALERT |
+| Metric | Train | Validation | Test |
+| --- | --- | --- | --- |
+| R² | 0.9208 | 0.9236 | 0.9287 |
+| RMSE | 189.2289 | — | 72.7738 |
+| MAE | 55.6618 | — | 28.8351 |
+| Gap (train − test) | −0.0079 | — | — |
+| Precision (prediction vs training-median CO₂_est) | — | — | 0.2730 |
+| Recall (same rule) | — | — | 0.6196 |
+| F1 | — | — | 0.3790 |
+| ROC-AUC (training-median label) | — | — | 0.7133 |
+| ROC-AUC (training top 25% label) | — | — | 0.9467 |
+| Average precision | — | — | 0.5811 |
+| Positive prevalence | — | — | 0.1509 |
+| Precision@10% of the continuous proxy | — | — | 0.6590 |
+| Same overlap, rank by `Generation_norm` | — | — | 0.6098 |
+| R² of a generation-only linear baseline | — | — | 0.7048 |
+| Governance status | — | — | ALERT |
 
-`pipeline_metrics.json` records 3,006 of 3,049 test rows as high emitters (CO₂_est above the universe median). The default confusion matrix is 16 true negatives, 27 false positives, 1,172 false negatives, and 1,834 true positives. Precision stays high because almost every test plant is a positive under that label, not because the event is rare.
+The binary label is CO₂_est at or above the **training** median, not the universe median and not a stored score cutoff of 0.50. On this test set that label is positive for 460 of 3,049 plants (prevalence 0.1509). Average precision 0.5811 is above that base rate. Scores used for ROC, PR, and the operating threshold are min-max scaled with the **training** predictions only.
 
-The default rule compares predicted CO₂_est with the universe median of CO₂_est. `pipeline_metrics.json` does not store a separate score cutoff of 0.50 for that rule.
-
-Test R² above train R² is the temporal split, not a second copy of the target in the feature matrix. `CO2_est` is the engineering formula of generation, capacity, fuel, and age, and those inputs remain in the model.
+The default confusion matrix is 1,830 true negatives, 759 false positives, 175 false negatives, and 285 true positives.
 
 ## Operating point
 
-Binary alerts are optional. The audit list is the top 10% by predicted `CO2_est` (`visualizations/risk_ranking_top10pct.csv`).
+Binary alerts are optional. The audit file is the top 3,500 plants by predicted proxy (`visualizations/risk_ranking_top10pct.csv`). Tiers use `universe_count` 34,936, so Critical is rank ≤ 350, High is rank ≤ 1,747, and Monitor in this file runs from rank 1,748 through 3,500.
 
-| Rule | Threshold | Precision | Recall | F1 |
+Headline comparison on the test cohort: Precision@10% **0.6590** (65.9%) versus **0.6098** (61.0%) when ranking by `Generation_norm`. Proxy R² **0.9287** versus **0.7048** for a generation-only linear model. The recall target of 80% holds on validation; the frozen threshold recalls **0.7196** (72.0%) on test. That gap is the cohort shift between older training plants and newer test plants.
+
+Thresholds are chosen on validation and frozen before test.
+
+| Rule | Threshold | Test precision | Test recall | Test F1 |
 | --- | --- | --- | --- | --- |
-| F1-optimal on the scaled score | 0.0000 | 0.9859 | 1.0000 | 0.9929 |
-| Recall ≥ 80% | 0.0737 | 0.9853 | 0.8001 | 0.8831 |
+| F1-optimal on the scaled score | 0.1548 | 0.5670 | 0.4783 | 0.5189 |
+| Recall ≥ 80% on validation | 0.1506 | 0.1973 | 0.7196 | 0.3096 |
 
-The F1-optimal cutoff at 0.0000 flags essentially the whole test set, which matches a 98.6% positive rate. The recall-oriented cutoff used in the app is **0.0737** (precision 0.9853, recall 0.8001, F1 0.8831, average precision 0.9873). The operational confusion matrix is 7 true negatives, 36 false positives, 601 false negatives, and 2,405 true positives.
+The recall target is met on validation. On the newer test cohort the frozen threshold recalls **0.7196**. The high-sensitivity operating point is in the table above; the audit decision uses Precision@10% and the ranked export. The operational confusion matrix is 1,242 true negatives, 1,347 false positives, 129 false negatives, and 331 true positives.
 
-Governance status on this run is **ALERT** (PSI). That is a monitoring signal, not a conformity decision.
+Governance status on this run is **ALERT** (PSI). The PSI chart compares the older training cohort with the newer test cohort. It is not continuous production monitoring, and it is not a conformity decision.
 
 ## Public WRI checks
 
-Review the audit list and the local EBM feature-to-action text against these public WRI plants: **Datang Tuoketuo**, **Bełchatów**, and **Mundra**. In `visualizations/risk_ranking_top10pct.csv` from this run, Bełchatów is rank 6 and Datang Tuoketuo power station is rank 17. In `global_power_plant_database.csv`, the row named Mundra is the Wiki-Solar plant (9.3 MW, id WKS0066014), so it is not in that top decile. Select Bełchatów or Datang Tuoketuo on the Why this score tab to read the contributions. `risk_score` remains a unitless proxy.
+Review the audit list against **Datang Tuoketuo**, **Bełchatów**, and **Mundra**. In this 3,500-row export, Bełchatów is rank 6, Datang Tuoketuo power station is rank 17, MUNDRA TPP is rank 18, and MUNDRA UMPP is rank 30. The separate Wiki-Solar row named Mundra (9.3 MW, id WKS0066014) is outside those ranks. Why this score uses `ebm_feature_rows.csv` for that `gppd_idnr` when the file is present. `risk_score` is the surrogate ranking, not measured tonnes.
 
 ## CPU latency
 
@@ -66,16 +79,16 @@ From `latency_benchmark` in `visualizations/pipeline_metrics.json` (`python benc
 
 | Stage | p50 | p95 | p99 |
 | --- | --- | --- | --- |
-| Phase 1 TF-IDF (1,000 iterations) | 0.269 ms | 0.801 ms | 1.635 ms |
-| Phase 2 TinyBERT (50 iterations, 5 warmup) | 4.027 ms | 5.563 ms | 5.924 ms |
+| Phase 1 proxy TF-IDF (1,000 iterations) | 0.501 ms | 1.499 ms | 2.140 ms |
+| Phase 2 TinyBERT (50 iterations, 5 warmup) | 2.950 ms | 4.256 ms | 5.002 ms |
 
-Weighted cascade mean, assuming 80% of cases stop at Phase 1: **1.07 ms**. Combined p99 (sum of the two p99 figures): **7.56 ms**.
+The trained pipeline is TinyBERT plus the EBM. Phase 1 in the benchmark is a proxy vectorizer, and the 80% Phase 1 resolution rate is assumed, not measured traffic. Weighted mean under that assumption: **1.09 ms**. Sum of the two p99 figures: **7.14 ms**. Screening free text is an embedding demonstration on structured plant strings, not a maintenance-fault detector.
 
 ## What the code does
 
-1. Clean plant rows without fitting medians on the full extract.
-2. Split on `commissioning_year` (random 80/20 only if either side is too small).
+1. Clean plant rows without fitting medians on the full extract. Leave unknown commissioning years blank.
+2. Split: train ≤ 2010, validation (2010, 2015], test > 2015. Missing years stay unlabeled.
 3. Impute capacity and generation with the training median. Scale them with the training min and max. Fit PCA only on training embeddings.
-4. Train the EBM on that training matrix (31 features). Score the full universe with the same transforms.
+4. Train the EBM on the training matrix (31 features). Choose the recall threshold on validation. Score the full universe with the same transforms and write `run_metadata.json` plus `ebm_feature_rows.csv`.
 
 `--include-emission-ratio` puts the target-derived ratio back into the model. That R² is not comparable to the table above. `--skip-embeddings` drops `bert_0`…`bert_9` and is not the published metric table.

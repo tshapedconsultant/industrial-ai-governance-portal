@@ -1,5 +1,7 @@
-# EBM + LoRA pilot – Enterprise AI Governance
-# Plant-level + ESG country pipeline
+# EBM + frozen TinyBERT pilot
+# Verified on Python 3.12 with torch 2.15 CPU, transformers 4.57, sentencepiece 0.2.
+# Do not install transformers 5.x: bert-tiny WordPiece needs the 4.x tokenizer.
+# Set TINYBERT_REVISION to pin the Hugging Face snapshot. Unset means the revision is not pinned.
 
 pandas>=2.0.0
 numpy>=1.24.0
@@ -12,10 +14,9 @@ jupyter>=1.0.0
 ipywidgets>=8.0.0
 python-docx>=1.0.0
 streamlit>=1.28.0
-# Frozen TinyBERT embeddings (CPU). sentencepiece loads bert-tiny's WordPiece vocab.
 torch>=2.0.0
-transformers>=4.30.0,<5
-sentencepiece>=0.1.99
+transformers>=4.44.0,<5
+sentencepiece>=0.1.99,<0.3
 
 # Tests
 pytest>=7.0.0

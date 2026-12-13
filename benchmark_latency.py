@@ -157,11 +157,10 @@ def main():
         "sum_of_p99_components_ms": worst_case,
         "phase1_flag_rate_assumed": P1_FLAG_RATE,
         "notes": (
-            "Phase 1 latency benchmarked on synthetic red-flag vocabulary; production "
-            "vocabulary may differ. Phase 2 uses prajjwal1/bert-tiny (4.4M params), "
-            "frozen, CPU inference. Cascading weighted mean assumes the configured "
-            "P1_FLAG_RATE of cases resolve at Phase 1; calibrate against real traffic "
-            "in production."
+            "Phase 1 is a proxy TF-IDF vectorizer on example plant strings, not a trained cascade. "
+            "The 80% Phase 1 resolution rate is assumed, not measured traffic. "
+            "Phase 2 uses prajjwal1/bert-tiny, frozen, CPU inference. "
+            "The pipeline itself trains and scores TinyBERT embeddings only."
         ),
     }
 
