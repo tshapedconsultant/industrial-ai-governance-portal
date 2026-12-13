@@ -8,6 +8,7 @@ import platform
 import time
 from pathlib import Path
 
+import model_config
 import numpy as np
 
 BASE = Path(__file__).parent
@@ -85,8 +86,9 @@ def benchmark_phase2():
     except ImportError:
         return {"error": "transformers / torch not installed - skipping Phase 2"}
 
-    tokenizer = AutoTokenizer.from_pretrained("prajjwal1/bert-tiny")
-    model = AutoModel.from_pretrained("prajjwal1/bert-tiny")
+    tokenizer = AutoTokenizer.from_pretrained(model_config.MODEL_ID, **model_config.pretrained_kwargs())
+    model = AutoModel.from_pretrained(model_config.MODEL_ID, **model_config.pretrained_kwargs())
+    model_config.remember_revision(model)
     model.eval()
 
     # Warmup (PyTorch cold-start distorts first iterations)

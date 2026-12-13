@@ -9,6 +9,7 @@ import json
 import os
 import sys
 
+import model_config
 import numpy as np
 import pandas as pd
 
@@ -31,17 +32,16 @@ def get_paths(base=None):
     return base, plant_path, kaggle_co2_path
 
 
-def annual_generation_gwh(df):
-    """Multi-year mean of annual generation in GWh.
+def generation_trace(df):
+    """Annual generation mean plus the window used to compute it.
 
-    For each year, use observed ``generation_gwh_YYYY`` when it is present and
-    fall back to ``estimated_generation_gwh_YYYY`` only for that year when the
-    observed value is missing. The plant value is the mean across years that
-    have either source. Observed and estimated values for the same year are
-    never averaged together.
+    For each year, observed ``generation_gwh_YYYY`` wins. Estimated generation for
+    that year is used only when the observed value is missing. The two are never
+    averaged. WRI years may be calendar, fiscal, or regulatory years.
 
-    WRI annual generation may be a calendar, fiscal, or regulatory year. This
-    mean does not re-align those definitions.
+    Columns:
+    Generation, generation_years_used, generation_year_first, generation_year_last,
+    generation_estimated_years, generation_source (observed, estimated, mixed, missing).
     """
     import re
     observed = {}
@@ -55,9 +55,18 @@ def annual_generation_gwh(df):
         elif estimated_year:
             estimated[estimated_year.group(1)] = column
     years = sorted(set(observed) | set(estimated))
+    empty = pd.DataFrame({
+        "Generation": np.nan,
+        "generation_years_used": 0,
+        "generation_year_first": np.nan,
+        "generation_year_last": np.nan,
+        "generation_estimated_years": 0,
+        "generation_source": "missing",
+    }, index=df.index)
     if not years:
-        return pd.Series(np.nan, index=df.index)
-    annual = []
+        return empty
+    chosen = []
+    origin = []
     for year in years:
         observed_values = (
             pd.to_numeric(df[observed[year]], errors="coerce")
@@ -66,16 +75,54 @@ def annual_generation_gwh(df):
         )
         if year in estimated:
             estimated_values = pd.to_numeric(df[estimated[year]], errors="coerce")
-            annual.append(observed_values.where(observed_values.notna(), estimated_values))
+            chosen.append(observed_values.where(observed_values.notna(), estimated_values).rename(year))
+            origin.append(pd.Series(
+                np.where(observed_values.notna(), 1, np.where(estimated_values.notna(), 2, 0)),
+                index=df.index,
+            ).rename(year))
         else:
-            annual.append(observed_values)
-    return pd.concat(annual, axis=1).mean(axis=1, skipna=True)
+            chosen.append(observed_values.rename(year))
+            origin.append(pd.Series(np.where(observed_values.notna(), 1, 0), index=df.index).rename(year))
+    values = pd.concat(chosen, axis=1)
+    sources = pd.concat(origin, axis=1)
+    year_numbers = np.array([int(year) for year in values.columns], dtype=float)
+    masked_years = np.where(values.notna().to_numpy(), year_numbers, np.nan)
+    observed_years = (sources.to_numpy() == 1).sum(axis=1)
+    estimated_years = (sources.to_numpy() == 2).sum(axis=1)
+    years_used = values.notna().sum(axis=1).to_numpy()
+    source_label = np.where(
+        years_used == 0,
+        "missing",
+        np.where(
+            (observed_years > 0) & (estimated_years > 0),
+            "mixed",
+            np.where(estimated_years > 0, "estimated", "observed"),
+        ),
+    )
+    with np.errstate(all="ignore"):
+        year_first = np.nanmin(masked_years, axis=1)
+        year_last = np.nanmax(masked_years, axis=1)
+    return pd.DataFrame({
+        "Generation": values.mean(axis=1, skipna=True).to_numpy(),
+        "generation_years_used": years_used,
+        "generation_year_first": year_first,
+        "generation_year_last": year_last,
+        "generation_estimated_years": estimated_years,
+        "generation_source": source_label,
+    }, index=df.index)
+
+
+def annual_generation_gwh(df):
+    """Multi-year mean of annual generation in GWh. See generation_trace for the window."""
+    return generation_trace(df)["Generation"]
 
 
 def load_plant(plant_path):
     """Load WRI Global Power Plant CSV; normalize column names and derive a single Generation column."""
     df = pd.read_csv(plant_path, low_memory=False)
-    df["Generation"] = annual_generation_gwh(df)
+    trace = generation_trace(df)
+    for column in trace.columns:
+        df[column] = trace[column].to_numpy()
     # Align with common names used later (Fuel, Capacity, Plant_Name)
     if "Fuel" not in df.columns and "primary_fuel" in df.columns:
         df = df.rename(columns={"primary_fuel": "Fuel"})
@@ -136,6 +183,30 @@ def _country_name_to_iso(name):
     return None
 
 
+COUNTRY_SOURCE_LOG = {
+    "kaggle": "not_loaded",
+    "esg_country": "not_used",
+    "column_source": {},
+}
+
+
+def _collapse_esg_country(esg_df):
+    """One ISO-3 row. Latest year when a year or date column exists; otherwise the first row."""
+    year_col = next((column for column in esg_df.columns if column.lower() in {"year", "date"}), None)
+    if year_col is not None:
+        if year_col.lower() == "date":
+            parsed = pd.to_datetime(esg_df[year_col], errors="coerce")
+            years = parsed.dt.year
+            years = years.fillna(pd.to_numeric(esg_df[year_col], errors="coerce"))
+        else:
+            years = pd.to_numeric(esg_df[year_col], errors="coerce")
+        ordered = esg_df.assign(_esg_year=years).sort_values("_esg_year", na_position="first")
+        collapsed = ordered.groupby("country", as_index=False).tail(1).drop(columns=["_esg_year"])
+        return collapsed, "latest_year_per_iso3"
+    collapsed = esg_df.drop_duplicates(subset=["country"], keep="first")
+    return collapsed, "one_row_per_iso3_keep_first"
+
+
 def load_country(kaggle_co2_path, plant_df):
     """
     Build country-level dataframe: Kaggle CO2 by country → Total_Emissions, CO2_per_capita,
@@ -185,9 +256,17 @@ def load_country(kaggle_co2_path, plant_df):
         country_df = country_df_iso.drop_duplicates(subset=["country"], keep="first").copy()
         cap = country_df["CO2_per_capita"]
         country_df["co2_intensity_inverse"] = 1 - (cap - cap.min()) / (cap.max() - cap.min() + 1e-8)
+        COUNTRY_SOURCE_LOG["kaggle"] = "mean of the most recent 5 years, then one ISO-3 row"
+        COUNTRY_SOURCE_LOG["column_source"] = {
+            "Total_Emissions": "kaggle",
+            "CO2_per_capita": "kaggle",
+            "co2_intensity_inverse": "derived_from_kaggle_co2_per_capita",
+        }
     else:
         country_df = plant_df[["country"]].drop_duplicates().copy()
         country_df["co2_intensity_inverse"] = 0.5
+        COUNTRY_SOURCE_LOG["kaggle"] = "file_missing_constant_0.5"
+        COUNTRY_SOURCE_LOG["column_source"] = {"co2_intensity_inverse": "constant_0.5"}
     esg_path = os.path.join(os.path.dirname(os.path.abspath(kaggle_co2_path)), "esg_country.csv")
     if os.path.isfile(esg_path):
         esg_df = pd.read_csv(esg_path)
@@ -197,9 +276,15 @@ def load_country(kaggle_co2_path, plant_df):
             esg_df["country"] = esg_df["country"].map(
                 lambda value: value if isinstance(value, str) and len(value) == 3 and value.isupper() else _country_name_to_iso(value) or value
             )
+            esg_columns = [column for column in esg_df.columns if column != "country"]
+            esg_df, contract = _collapse_esg_country(esg_df)
             country_df = esg_df.merge(country_df, on="country", how="outer", suffixes=("", "_kaggle"))
             country_df = country_df.drop_duplicates(subset=["country"], keep="first")
-            print(f"  esg_country.csv merged ({len(esg_df)} rows) ahead of the Kaggle country table.")
+            COUNTRY_SOURCE_LOG["esg_country"] = contract
+            for column in esg_columns:
+                if column in country_df.columns:
+                    COUNTRY_SOURCE_LOG["column_source"][column] = "esg_country.csv"
+            print(f"  esg_country.csv merged ({len(esg_df)} ISO-3 rows, {contract}).")
     return country_df
 
 
@@ -265,11 +350,15 @@ def annual_load_factor(generation_gwh, capacity_mw):
 
 
 def co2_engineering(row, gen_col="Generation", cap_col="Capacity", fuel_col="Fuel"):
-    """
-    Engineering proxy for plant CO2, not a measured emissions label.
-    Formula: generation × emission_factor × load_factor × efficiency × age_degradation × (1 - CCS).
-    Load factor converts annual GWh and MW (×1000 / 8760). A missing commissioning year
-    does not invent an age; age degradation stays 1.0.
+    """Industrial exposure index, not a physical tonne estimate.
+
+    Score = generation × fuel factor × load factor × efficiency weight × age weight × (1 − CCS).
+    Annual generation already includes how much the plant ran. Multiplying by load factor
+    again is intentional for this index: high-utilization plants weigh more, and low-utilization
+    plants are down-weighted a second time. The efficiency term is a fuel-class weight in the
+    numerator. A physical CO₂ estimate from fuel burned would put conversion efficiency in the
+    denominator and needs fuel consumption, which this extract does not have.
+    A missing commissioning year does not invent an age; the age weight stays 1.0.
     """
     g, cap = row[gen_col], row[cap_col]
     fuel = str(row[fuel_col]).strip()
@@ -294,7 +383,7 @@ def co2_engineering(row, gen_col="Generation", cap_col="Capacity", fuel_col="Fue
 # Text embeddings (TinyBERT) and PCA
 # ---------------------------------------------------------------------------
 
-def get_lightweight_embeddings(text_series, model_name="prajjwal1/bert-tiny", max_length=128, embed_dims=None):
+def get_lightweight_embeddings(text_series, model_name=None, max_length=128, embed_dims=None):
     """
     Compute BERT-tiny CLS embeddings for a series of texts (CPU-friendly).
     Returns (n_samples, 128) when embed_dims is None (for PCA); otherwise first embed_dims dimensions.
@@ -307,12 +396,17 @@ def get_lightweight_embeddings(text_series, model_name="prajjwal1/bert-tiny", ma
         if isinstance(e, OSError) and "c10" in str(e):
             print("  Skipping BERT: PyTorch failed to load (missing VC++ Redistributable on Windows?). Install: https://aka.ms/vs/17/release/vc_redist.x64.exe")
         return None
-    print(f"  Loading nano model ({model_name}) for CPU...")
-    revision = os.environ.get("TINYBERT_REVISION") or None
-    tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
-    model = AutoModel.from_pretrained(model_name, revision=revision)
-    if not revision:
-        print("  TinyBERT revision is not pinned. Set TINYBERT_REVISION to freeze the snapshot.")
+    import model_config
+    print(f"  Loading nano model ({model_config.MODEL_ID}) for CPU...")
+    kwargs = model_config.pretrained_kwargs()
+    tokenizer = AutoTokenizer.from_pretrained(model_config.MODEL_ID, **kwargs)
+    model = AutoModel.from_pretrained(model_config.MODEL_ID, **kwargs)
+    model_config.remember_revision(model)
+    if not model_config.model_revision():
+        resolved = model_config.LAST_RESOLVED_REVISION or "unpinned"
+        print(f"  TinyBERT revision is not pinned (resolved commit: {resolved}). Set TINYBERT_REVISION to freeze the snapshot.")
+    else:
+        print(f"  TinyBERT revision {model_config.model_revision()} (resolved {model_config.LAST_RESOLVED_REVISION}).")
     model.eval()
     embeddings = []
     n = len(text_series)
@@ -536,7 +630,11 @@ def build_feature_matrix(merged_df, bert_cols, include_emission_ratio=False, imp
     X = merged_df[FEATURES_FOR_EBM].copy()
     if impute:
         X = X.fillna(X.median(numeric_only=True))
-    y = merged_df["CO2_est"]
+    if "emission_proxy_score" not in merged_df.columns and "CO2_est" in merged_df.columns:
+        merged_df = merged_df.copy()
+        merged_df["emission_proxy_score"] = merged_df["CO2_est"]
+    y = merged_df["emission_proxy_score"]
+    y.name = "emission_proxy_score"
     return X, y, FEATURES_FOR_EBM
 
 
@@ -797,8 +895,8 @@ def save_pipeline_metrics(metrics, governance_status, viz_dir, temporal_cutoff=2
         "baseline_generation_precision_at_10": metrics.get("baseline_generation_precision_at_10"),
         "r2_generation_baseline": metrics.get("r2_generation_baseline"),
         "r2_val": metrics.get("r2_val"),
-        "binary_definition": "High emitter = CO2_est at or above the training-split median of the engineering proxy",
-        "target_definition": "CO2_est is an engineering proxy from generation, capacity, fuel, and age. R2 measures surrogate fit of that formula, not measured plant emissions.",
+        "binary_definition": "High score = emission_proxy_score at or above the training-split median of the exposure index",
+        "target_definition": "emission_proxy_score is an industrial exposure index (generation, fuel weight, utilization weight, age weight). CO2_est is the legacy alias of the same series. R2 is surrogate fit of that index, not measured tonnes.",
         "threshold_source": "validation",
         "score_scale": "minmax of training predictions",
         "with_bert": bool(with_bert),
@@ -888,6 +986,23 @@ def run_drift_and_governance(ebm, X_train, X_test, merged_df, FEATURES_FOR_EBM, 
     return governance_status
 
 
+def lookup_exported_feature_row(table, gid, feature_names, default_row):
+    """Return the exported EBM row for gppd_idnr. used_exact is False when the id is absent."""
+    aligned = {name: float(default_row.get(name, 0.0)) for name in feature_names}
+    if table is None or gid is None or (isinstance(gid, float) and np.isnan(gid)):
+        return aligned, False
+    key = str(gid)
+    if key not in table.index:
+        return aligned, False
+    saved = table.loc[key]
+    if isinstance(saved, pd.DataFrame):
+        saved = saved.iloc[0]
+    for name in feature_names:
+        if name in saved.index and pd.notna(saved[name]):
+            aligned[name] = float(saved[name])
+    return aligned, True
+
+
 def export_risk_ranking(merged_df, ebm, FEATURES_FOR_EBM, viz_dir, X_full):
     """
     Score every plant with the EBM using the feature matrix already transformed
@@ -909,7 +1024,12 @@ def export_risk_ranking(merged_df, ebm, FEATURES_FOR_EBM, viz_dir, X_full):
         risk_top10["Fuel"] = risk_top10[fuel_dummy_cols].idxmax(axis=1).str.replace("Fuel_", "", regex=False)
     else:
         risk_top10["Fuel"] = "Other"
-    cols_export = [c for c in ["gppd_idnr", "Plant_Name", "name", "country", "Fuel", "risk_score", "risk_rank", "CO2_est", "Emission_ratio"] if c in risk_top10.columns]
+    cols_export = [c for c in [
+        "gppd_idnr", "Plant_Name", "name", "country", "Fuel", "risk_score", "risk_rank",
+        "emission_proxy_score", "CO2_est", "Emission_ratio",
+        "generation_years_used", "generation_year_first", "generation_year_last",
+        "generation_estimated_years", "generation_source",
+    ] if c in risk_top10.columns]
     if not cols_export:
         cols_export = ["risk_rank", "risk_score"] + [c for c in risk_top10.columns if c not in ("risk_rank", "risk_score")][:5]
     risk_top10_export = risk_top10[cols_export]
@@ -922,12 +1042,22 @@ def export_risk_ranking(merged_df, ebm, FEATURES_FOR_EBM, viz_dir, X_full):
         "universe_count": int(len(risk_ranking)),
         "top10_count": int(top10pct),
         "export_rows": int(len(risk_top10_export)),
-        "target_definition": "CO2_est is an engineering proxy, not measured plant emissions.",
+        "target_definition": (
+            "emission_proxy_score is an industrial exposure index. "
+            "Generation is weighted again by load factor, and age adds weight. "
+            "CO2_est is the legacy alias. The score is not tonnes of CO2."
+        ),
         "generation_rule": (
             "For each year, observed generation_gwh_YYYY is used when present; "
             "estimated_generation_gwh_YYYY is used only when that year's observed value is missing. "
-            "Generation is the mean across years. WRI annual figures may be calendar, fiscal, or regulatory years."
+            "Generation is the mean across years. Columns generation_years_used, "
+            "generation_year_first, generation_year_last, generation_estimated_years, and "
+            "generation_source record the window. WRI annual figures may be calendar, fiscal, or regulatory years."
         ),
+        "country_source": COUNTRY_SOURCE_LOG,
+        "tinybert_model_id": model_config.MODEL_ID,
+        "tinybert_revision_requested": model_config.model_revision(),
+        "tinybert_revision_resolved": model_config.LAST_RESOLVED_REVISION,
         "load_factor": "Generation_GWh * 1000 / (Capacity_MW * 8760), clipped to [0.05, 1]",
         "co2_intensity_inverse": "Inverted min-max of country CO2 per capita. Not a full ESG index.",
     }
@@ -969,7 +1099,8 @@ def run_pipeline(skip_embeddings=False, out_dir=None, temporal_cutoff=2015, incl
 
     for col in ("Capacity", "Generation"):
         plant_df[col] = fillna_train_median(plant_df[col], train_mask)
-    plant_df["CO2_est"] = plant_df.apply(co2_engineering, axis=1)
+    plant_df["emission_proxy_score"] = plant_df.apply(co2_engineering, axis=1)
+    plant_df["CO2_est"] = plant_df["emission_proxy_score"]
 
     # One-hot Fuel on the full vocabulary of this extract; scale Capacity/Generation with training min/max only.
     fuel_col = "Fuel"

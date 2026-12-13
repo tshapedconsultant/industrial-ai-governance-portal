@@ -2,9 +2,21 @@
   "universe_count": 34936,
   "top10_count": 3494,
   "export_rows": 3500,
-  "target_definition": "CO2_est is an engineering proxy, not measured plant emissions.",
-  "generation_rule": "For each year, observed generation_gwh_YYYY is used when present; estimated_generation_gwh_YYYY is used only when that year's observed value is missing. Generation is the mean across years. WRI annual figures may be calendar, fiscal, or regulatory years.",
+  "target_definition": "emission_proxy_score is an industrial exposure index. Generation is weighted again by load factor, and age adds weight. CO2_est is the legacy alias. The score is not tonnes of CO2.",
+  "generation_rule": "For each year, observed generation_gwh_YYYY is used when present; estimated_generation_gwh_YYYY is used only when that year is missing. generation_years_used, generation_year_first, generation_year_last, generation_estimated_years, and generation_source record the window.",
   "load_factor": "Generation_GWh * 1000 / (Capacity_MW * 8760), clipped to [0.05, 1]",
   "co2_intensity_inverse": "Inverted min-max of country CO2 per capita. Not a full ESG index.",
-  "export_note": "Top 3500 plants: all Critical (rank <= 1%), all High (rank <= 5%), and Monitor through rank 3500."
+  "export_note": "Top 3500 plants: all Critical (rank <= 1%), all High (rank <= 5%), and Monitor through rank 3500.",
+  "country_source": {
+    "kaggle": "mean of the most recent 5 years, then one ISO-3 row",
+    "esg_country": "not_used",
+    "column_source": {
+      "Total_Emissions": "kaggle",
+      "CO2_per_capita": "kaggle",
+      "co2_intensity_inverse": "derived_from_kaggle_co2_per_capita"
+    }
+  },
+  "tinybert_model_id": "prajjwal1/bert-tiny",
+  "tinybert_revision_requested": null,
+  "tinybert_revision_resolved": "6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837"
 }

@@ -185,7 +185,7 @@ class TestBuildFeatureMatrix:
         assert isinstance(feats, list)
         assert len(X) == len(y) == len(sample_merged_df)
         assert "CO2_est" not in feats
-        assert y.name == "CO2_est"
+        assert y.name == "emission_proxy_score"
 
     def test_requires_co2_est(self, sample_merged_df):
         sample_merged_df["CO2_est"] = [100.0, 200.0]
@@ -308,3 +308,133 @@ class TestPipelineCLI:
         assert args.skip_embeddings is True
         assert args.include_emission_ratio is True
         assert args.temporal_cutoff == 2016
+
+
+class TestResolveSplits:
+    def test_groups_do_not_overlap_and_skip_missing_years(self):
+        years = [2000] * 120 + [2012] * 60 + [2018] * 60 + [np.nan]
+        frame = pd.DataFrame({"commissioning_year": years})
+        train, val, test = rp.resolve_splits(frame)
+        train_set, val_set, test_set = set(train), set(val), set(test)
+        assert train_set.isdisjoint(val_set)
+        assert train_set.isdisjoint(test_set)
+        assert val_set.isdisjoint(test_set)
+        assert frame.index[-1] not in train_set | val_set | test_set
+
+    def test_random_fallback_covers_every_row_without_overlap(self):
+        frame = pd.DataFrame({"commissioning_year": [2010, 2018] * 10})
+        train, val, test = rp.resolve_splits(frame)
+        train_set, val_set, test_set = set(train), set(val), set(test)
+        assert train_set.isdisjoint(val_set)
+        assert train_set.isdisjoint(test_set)
+        assert val_set.isdisjoint(test_set)
+        assert len(train_set) + len(val_set) + len(test_set) == len(frame)
+
+
+class TestExposureIndex:
+    def test_generation_trace_records_window_and_estimated_years(self):
+        frame = pd.DataFrame({
+            "generation_gwh_2017": [100.0, np.nan],
+            "estimated_generation_gwh_2017": [999.0, 40.0],
+            "generation_gwh_2018": [200.0, np.nan],
+            "estimated_generation_gwh_2018": [888.0, np.nan],
+        })
+        trace = rp.generation_trace(frame)
+        assert trace.loc[0, "generation_years_used"] == 2
+        assert trace.loc[0, "generation_year_first"] == 2017
+        assert trace.loc[0, "generation_year_last"] == 2018
+        assert trace.loc[0, "generation_estimated_years"] == 0
+        assert trace.loc[0, "generation_source"] == "observed"
+        assert trace.loc[1, "generation_years_used"] == 1
+        assert trace.loc[1, "generation_estimated_years"] == 1
+        assert trace.loc[1, "generation_source"] == "estimated"
+
+    def test_esg_country_keeps_latest_year(self):
+        frame = pd.DataFrame({
+            "country": ["USA", "USA", "NOR"],
+            "year": [2018, 2020, 2019],
+            "value": [1.0, 2.0, 3.0],
+        })
+        collapsed, contract = rp._collapse_esg_country(frame)
+        assert contract == "latest_year_per_iso3"
+        usa = collapsed.loc[collapsed["country"] == "USA", "value"].iloc[0]
+        assert usa == 2.0
+        assert len(collapsed) == 2
+
+
+class TestMetricProtocol:
+    def test_recall_threshold_comes_from_validation_only(self):
+        class Stub:
+            def predict(self, frame):
+                return frame["pred"].to_numpy(dtype=float)
+
+            def score(self, frame, target):
+                return 0.5
+
+        train = pd.DataFrame({
+            "pred": np.linspace(0, 1, 30),
+            "Generation_norm": np.linspace(0, 1, 30),
+        })
+        y_train = pd.Series(np.linspace(0, 10, 30))
+        val = pd.DataFrame({
+            "pred": np.linspace(0, 1, 20),
+            "Generation_norm": np.linspace(0, 1, 20),
+        })
+        y_val = pd.Series([0.0] * 10 + [20.0] * 10)
+        test = pd.DataFrame({
+            "pred": np.linspace(0, 1, 12),
+            "Generation_norm": np.linspace(0, 1, 12),
+        })
+        low = rp.compute_metrics(Stub(), train, y_train, val, y_val, test, pd.Series([0.0] * 12))
+        high = rp.compute_metrics(Stub(), train, y_train, val, y_val, test, pd.Series([20.0] * 12))
+        assert low["thresh_rec80"] == pytest.approx(high["thresh_rec80"])
+        assert not np.isnan(low["thresh_rec80"])
+
+    def test_export_shares_identifiers(self, tmp_path):
+        import json
+        merged = pd.DataFrame({
+            "gppd_idnr": ["a", "b", "c"],
+            "Plant_Name": ["A", "B", "C"],
+            "country": ["USA", "USA", "NOR"],
+            "Fuel_Coal": [1.0, 0.0, 0.0],
+            "Fuel_Gas": [0.0, 1.0, 1.0],
+            "emission_proxy_score": [3.0, 2.0, 1.0],
+            "CO2_est": [3.0, 2.0, 1.0],
+        })
+        features = pd.DataFrame({"Capacity_norm": [0.9, 0.2, 0.1]})
+
+        class Stub:
+            def predict(self, frame):
+                return frame["Capacity_norm"].to_numpy()
+
+        rp.export_risk_ranking(merged, Stub(), ["Capacity_norm"], tmp_path, features)
+        ranking = pd.read_csv(tmp_path / "risk_ranking_top10pct.csv")
+        rows = pd.read_csv(tmp_path / "ebm_feature_rows.csv")
+        meta = json.loads((tmp_path / "run_metadata.json").read_text(encoding="utf-8"))
+        assert set(ranking["gppd_idnr"]) == set(rows["gppd_idnr"])
+        assert meta["universe_count"] == len(rows) == 3
+        assert meta["tinybert_model_id"] == "prajjwal1/bert-tiny"
+        assert "column_source" in meta["country_source"]
+
+    def test_feature_row_lookup_uses_the_exported_id(self):
+        table = pd.DataFrame({"Capacity_norm": [0.2, 0.8]}, index=pd.Index(["a", "b"], name="gppd_idnr"))
+        found, used = rp.lookup_exported_feature_row(table, "b", ["Capacity_norm"], {"Capacity_norm": 0.0})
+        missing, unused = rp.lookup_exported_feature_row(table, "missing", ["Capacity_norm"], {"Capacity_norm": 0.1})
+        assert used is True and found["Capacity_norm"] == pytest.approx(0.8)
+        assert unused is False and missing["Capacity_norm"] == pytest.approx(0.1)
+
+    def test_tinybert_revision_is_shared(self, monkeypatch):
+        import model_config
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        for name in ("run_pipeline.py", "app.py", "benchmark_latency.py"):
+            text = (root / name).read_text(encoding="utf-8")
+            assert "model_config.MODEL_ID" in text
+            assert "model_config.pretrained_kwargs()" in text
+            assert 'from_pretrained("prajjwal1/bert-tiny"' not in text
+        monkeypatch.setenv("TINYBERT_REVISION", "abc123")
+        assert model_config.model_revision() == "abc123"
+        assert model_config.pretrained_kwargs() == {"revision": "abc123"}
+        monkeypatch.delenv("TINYBERT_REVISION")
+        assert model_config.model_revision() is None
+        assert model_config.MODEL_ID == "prajjwal1/bert-tiny"

@@ -19,7 +19,7 @@ Both files sit in the project root, next to `run_pipeline.py`.
 
 1. Load and clean. Capacity and generation are coerced to numeric. Medians are not fit yet.
 2. Temporal split: train = `commissioning_year` ≤ 2010 (10,661), validation = 2011–2015 (3,737), test = newer (3,049). Plants with no year (17,489) are scored and kept out of those three sets.
-3. Impute capacity and generation with the training median. Compute `CO2_est` from the engineering formula in `run_pipeline.py`.
+3. Impute capacity and generation with the training median. Compute `emission_proxy_score` (legacy alias `CO2_est`) from the exposure index in `run_pipeline.py`.
 4. Min-max scale capacity and generation with the training min and max.
 5. Join country statistics on ISO alpha-3. `Emission_ratio` is stored for the export. It enters the EBM only with `--include-emission-ratio`.
 6. If embeddings are enabled, frozen TinyBERT vectors are reduced with a PCA fit on training rows only (`bert_0`…`bert_9`).

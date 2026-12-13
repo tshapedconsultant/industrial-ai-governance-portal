@@ -7,11 +7,14 @@ import json
 import math
 import os
 import re
-import streamlit as st
+
+import model_config
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import streamlit as st
 import streamlit.components.v1 as html_components
+from run_pipeline import lookup_exported_feature_row
 
 # ---------------------------------------------------------------------------
 # Paths (relative to project root where app.py lives)
@@ -278,15 +281,8 @@ def _feature_row_for_plant(plant_row: pd.Series, feature_names: list, default_ro
     gid = plant_row.get("gppd_idnr") if hasattr(plant_row, "get") else None
     if gid is not None and pd.notna(gid) and os.path.isfile(FEATURE_ROWS_PATH):
         table = _load_feature_rows(FEATURE_ROWS_PATH, os.path.getmtime(FEATURE_ROWS_PATH))
-        key = str(gid)
-        if key in table.index:
-            saved = table.loc[key]
-            if isinstance(saved, pd.DataFrame):
-                saved = saved.iloc[0]
-            aligned = {name: float(default_row.get(name, 0.0)) for name in feature_names}
-            for name in feature_names:
-                if name in saved.index and pd.notna(saved[name]):
-                    aligned[name] = float(saved[name])
+        aligned, used_exact = lookup_exported_feature_row(table, gid, feature_names, default_row)
+        if used_exact:
             return aligned, True
     return _build_feature_row_from_ranking(plant_row, feature_names, default_row), False
 
@@ -654,8 +650,9 @@ def _load_bert():
     """Load BERT-tiny tokenizer and model once per session for text → CLS embedding."""
     from transformers import AutoTokenizer, AutoModel
     import torch
-    tokenizer = AutoTokenizer.from_pretrained("prajjwal1/bert-tiny")
-    model = AutoModel.from_pretrained("prajjwal1/bert-tiny")
+    tokenizer = AutoTokenizer.from_pretrained(model_config.MODEL_ID, **model_config.pretrained_kwargs())
+    model = AutoModel.from_pretrained(model_config.MODEL_ID, **model_config.pretrained_kwargs())
+    model_config.remember_revision(model)
     model.eval()
     return tokenizer, model
 
@@ -755,7 +752,7 @@ with tab6:
         st.caption(
             f"Conjunto de test: **n={metrics_data.get('n_test', '—')}** · "
             f"{metrics_data.get('binary_definition', '')} · "
-            f"Partición temporal: entrenamiento ≤ **{metrics_data.get('temporal_cutoff', 2015)}**, test = plantas más nuevas."
+            f"Partición: train ≤ 2010, validación hasta **{metrics_data.get('temporal_cutoff', 2015)}**, test más nuevo."
         )
 
         cm_col1, cm_col2 = st.columns(2)
@@ -987,21 +984,22 @@ Para decisiones de auditoría se recomienda el **ranking por regresión** (pesta
                 "en tu hardware y poblar `pipeline_metrics.json`."
             )
 
-    with st.expander("Drift elevado y partición temporal 2015", expanded=True):
+    with st.expander("Drift elevado y partición temporal", expanded=True):
         gov_st = metrics_data.get("governance_status", _gov_status) if metrics_data else _gov_status
         st.markdown(
             f"""
 **Partición temporal:**  
-- **Train:** plantas con `commissioning_year` **≤ 2015** (activos más antiguos).  
-- **Test:** plantas **> 2015** (más nuevas) — simula despliegue en activos recientes.
+- **Train:** `commissioning_year` **≤ 2010**.  
+- **Validación:** 2011–2015, solo para congelar el umbral.  
+- **Test:** año **> 2015**. Las plantas sin año se puntúan y no entran en esos tres grupos.
 
 **Por qué `commissioning_year` muestra PSI alto (barra gris en el dashboard):**  
-Al separar por 2015, la distribución de años de puesta en marcha es **casi disjunta** entre train y test. Eso produce un **drift artificialmente alto** en esa variable. El pipeline **excluye `commissioning_year` del estado de gobernanza** (OK/WARN/ALERT) porque es **esperado y aceptable** bajo esta estrategia de validación temporal.
+Train y test son cohortes de edad distinta, así que el PSI de esa variable es el diseño del corte, no monitorización continua de producción. El pipeline **excluye `commissioning_year` del estado de gobernanza**.
 
 **Estado actual de gobernanza (otras features):** **{gov_st}**  
-Si aparece **ALERT**, revisa en la pestaña *Governance & Drift* qué variables (p. ej. `Capacity_norm`, `Fuel_*`, componentes BERT) superan los umbrales PSI (WARN ≥ 0,15, ALERT ≥ 0,25). El drift en año de comisionamiento **no** invalida por sí solo el ranking de riesgo; indica que el test representa una cohorte más joven.
+Si aparece **ALERT**, revisa en *Governance & Drift* qué variables superan PSI (WARN ≥ 0,15, ALERT ≥ 0,25).
 
-**Mensaje para auditoría:** el alto drift en 2015 refleja **diseño del experimento** (validación temporal), no necesariamente degradación del modelo en producción. En producción, monitorizar PSI en las mismas features operativas que usa el EBM, no solo en el año de comisionamiento.
+**Mensaje para auditoría:** el PSI alto del año de puesta en marcha es la deriva de cohorte del corte temporal. En producción haría falta otra comparación, sobre features operativas, no este corte de entrenamiento.
             """
         )
 
