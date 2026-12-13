@@ -490,7 +490,16 @@ def run_embeddings_and_pca(merged_df, base, skip_embeddings=False, train_mask=No
         pca, bert_pca = fit_transform_pca(nano_embeddings_full, row_mask, n_components=10)
         viz_dir = os.path.join(base, "visualizations")
         os.makedirs(viz_dir, exist_ok=True)
+        if not model_config.LAST_RESOLVED_REVISION:
+            raise RuntimeError("PCA was fit without a resolved TinyBERT commit. Refusing to save an unlabeled adapter.")
         joblib.dump(pca, os.path.join(viz_dir, "pca_adapter.joblib"))
+        revision_payload = {
+            "tinybert_model_id": model_config.MODEL_ID,
+            "tinybert_revision_resolved": model_config.LAST_RESOLVED_REVISION,
+            "artifact": "pca_adapter.joblib",
+        }
+        with open(os.path.join(viz_dir, "tinybert_revision.json"), "w", encoding="utf-8") as handle:
+            json.dump(revision_payload, handle, indent=2)
         print("  PCA adapter saved to visualizations/pca_adapter.joblib (fit on training rows only).")
         n_comp = bert_pca.shape[1]
         for i in range(n_comp):
@@ -1057,7 +1066,7 @@ def export_risk_ranking(merged_df, ebm, FEATURES_FOR_EBM, viz_dir, X_full):
         "tinybert_model_id": model_config.MODEL_ID,
         "tinybert_revision_requested": model_config.model_revision(),
         "tinybert_revision_resolved": model_config.LAST_RESOLVED_REVISION,
-        "tinybert_revision_policy": "Default revision is the published commit. TINYBERT_REVISION overrides it.",
+        "tinybert_revision_policy": "TINYBERT_REVISION may override training. The dashboard refuses a resolved commit that differs from the revision stored with the PCA.",
         "load_factor": "Generation_GWh * 1000 / (Capacity_MW * 8760), clipped to [0.05, 1]",
         "co2_intensity_inverse": "Inverted min-max of country CO2 per capita. Not a full ESG index.",
     }

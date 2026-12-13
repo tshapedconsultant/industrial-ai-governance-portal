@@ -87,7 +87,12 @@ def remember_revision(tokenizer, model):
 
 
 def load_tinybert():
-    """Load the pinned tokenizer and model, and require both to resolve to the same commit."""
+    """Load the requested tokenizer and model, and require both to resolve to the same commit.
+
+    This does not check the saved PCA/EBM. Call require_artifact_revision after this
+    load before scoring with those artifacts. A TINYBERT_REVISION override can be
+    internally consistent and still sit in a different embedding space.
+    """
     from transformers import AutoModel, AutoTokenizer
 
     kwargs = pretrained_kwargs()
@@ -96,3 +101,55 @@ def load_tinybert():
     remember_revision(tokenizer, model)
     model.eval()
     return tokenizer, model
+
+
+def require_artifact_revision(resolved, artifact_revision):
+    """Refuse a load whose commit is not the one that fit the saved PCA and EBM."""
+    if artifact_revision is None or str(artifact_revision).strip() == "":
+        raise RuntimeError(
+            "The saved PCA/EBM artifacts do not record a TinyBERT revision. "
+            "Re-run the pipeline so the revision is stored with the PCA."
+        )
+    expected = str(artifact_revision).strip()
+    actual = str(resolved).strip()
+    if actual.lower() != expected.lower():
+        raise RuntimeError(
+            f"Loaded TinyBERT revision {actual} does not match {expected}, "
+            "the revision used to fit the saved PCA and EBM. "
+            "Tokenizer and model can still agree with each other when TINYBERT_REVISION "
+            "points at a different snapshot. Unset TINYBERT_REVISION or set it to that commit."
+        )
+    return expected
+
+
+def read_artifact_revision(viz_dir):
+    """Revision recorded with the PCA. Sidecar and run_metadata.json must agree when both exist."""
+    sidecar_path = os.path.join(viz_dir, "tinybert_revision.json")
+    metadata_path = os.path.join(viz_dir, "run_metadata.json")
+    sidecar = _revision_field(sidecar_path)
+    recorded = _revision_field(metadata_path)
+    if sidecar and recorded and sidecar.lower() != recorded.lower():
+        raise RuntimeError(
+            f"tinybert_revision.json records {sidecar} but run_metadata.json records {recorded}. "
+            "The PCA revision and the run metadata disagree."
+        )
+    return sidecar or recorded
+
+
+def _revision_field(path):
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        payload = json_load(handle)
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("tinybert_revision_resolved")
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def json_load(handle):
+    import json
+    return json.load(handle)

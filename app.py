@@ -470,7 +470,7 @@ with st.sidebar.expander("📋 Known limitations", expanded=False):
   El R², el umbral operativo y la matriz de confusión salen de pipeline_metrics.json.
 - risk_score es la predicción cruda del EBM sobre el índice de exposición, no una escala 0–1
   ni toneladas. El ranking se contrasta con plantas públicas del WRI (Bełchatów, Datang Tuoketuo, Mundra).
-- Pipeline v1 usa TinyBERT congelado (`prajjwal1/bert-tiny`, revisión `6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837` salvo `TINYBERT_REVISION`) y una PCA ajustada solo
+- Pipeline v1 usa TinyBERT congelado (`prajjwal1/bert-tiny`, revisión `6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837`). Screening rechaza `TINYBERT_REVISION` si el commit cargado no es el de la PCA guardada. La PCA se ajustó solo
   en las filas de entrenamiento (128→10). No hay fine-tuning LoRA en este código.
 - Datos: WRI Global Power Plant Database + World Bank ESG + Kaggle CO2 by country.
   Case study con datos públicos; no sustituye mediciones in situ del operador.
@@ -645,9 +645,11 @@ with tab4:
 # Tab 4: Screening Scenario Simulation — same PCA + EBM as training; partial input (text + median tabular)
 # ---------------------------------------------------------------------------
 @st.cache_resource
-def _load_bert():
-    """Load the pinned TinyBERT tokenizer and model once per session."""
-    return model_config.load_tinybert()
+def _load_bert(artifact_revision: str):
+    """Load TinyBERT and refuse a snapshot other than the one that fit the saved PCA and EBM."""
+    tokenizer, model = model_config.load_tinybert()
+    model_config.require_artifact_revision(model_config.LAST_RESOLVED_REVISION, artifact_revision)
+    return tokenizer, model
 
 with tab5:
     st.subheader("🔬 Screening Scenario Simulation")
@@ -666,11 +668,27 @@ with tab5:
         )
     else:
         ebm, pca, feature_names, default_row = artifacts
+        artifact_revision = None
+        revision_conflict = False
+        try:
+            artifact_revision = model_config.read_artifact_revision(VIZ_DIR)
+        except RuntimeError as revision_error:
+            revision_conflict = True
+            st.error(str(revision_error))
+        if artifact_revision is None and not revision_conflict:
+            st.error(
+                "Screening is blocked. The saved PCA and EBM do not record the TinyBERT commit they were fit with."
+            )
+        elif artifact_revision:
+            st.caption(
+                f"PCA and EBM were fit with TinyBERT commit `{artifact_revision}`. "
+                "A TINYBERT_REVISION override is refused when the loaded snapshot is different."
+            )
         text_input = st.text_area("Enter text (e.g. plant description or report snippet):", value="Gas plant 500 MW United States", height=100)
-        if st.button("Run screening scenario"):
+        if artifact_revision and st.button("Run screening scenario"):
             try:
                 import numpy as np
-                tokenizer, model = _load_bert()
+                tokenizer, model = _load_bert(artifact_revision)
                 import torch
                 # Step 1: BERT-tiny CLS embedding (raw 128-dim), same as pipeline
                 with torch.no_grad():

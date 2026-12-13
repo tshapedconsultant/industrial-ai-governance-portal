@@ -486,3 +486,34 @@ class TestMetricProtocol:
             model_config.remember_revision(Fake(pin), Fake(other))
         with pytest.raises(RuntimeError):
             model_config.remember_revision(Fake(None), Fake(pin))
+
+    def test_dashboard_load_must_match_the_pca_revision(self, tmp_path):
+        import json
+        from pathlib import Path
+        import model_config
+        pin = model_config.PINNED_REVISION
+        other = "b" * 40
+        assert model_config.require_artifact_revision(pin, pin) == pin
+        with pytest.raises(RuntimeError, match="TINYBERT_REVISION"):
+            model_config.require_artifact_revision(other, pin)
+        with pytest.raises(RuntimeError, match="do not record"):
+            model_config.require_artifact_revision(pin, None)
+        viz = tmp_path / "visualizations"
+        viz.mkdir()
+        (viz / "tinybert_revision.json").write_text(
+            json.dumps({"tinybert_revision_resolved": pin}),
+            encoding="utf-8",
+        )
+        (viz / "run_metadata.json").write_text(
+            json.dumps({"tinybert_revision_resolved": pin}),
+            encoding="utf-8",
+        )
+        assert model_config.read_artifact_revision(viz) == pin
+        (viz / "run_metadata.json").write_text(
+            json.dumps({"tinybert_revision_resolved": other}),
+            encoding="utf-8",
+        )
+        with pytest.raises(RuntimeError, match="disagree"):
+            model_config.read_artifact_revision(viz)
+        app_text = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+        assert "model_config.require_artifact_revision(" in app_text
