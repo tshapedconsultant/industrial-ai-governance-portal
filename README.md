@@ -7,11 +7,11 @@ Pipeline: WRI Global Power Plant Database + ESG/country data → Explainable Boo
 
 **Text path:** frozen TinyBERT (no fine-tuning). The published metrics are the full embeddings run (`python run_pipeline.py`, 31 features, `bert_0`…`bert_9`). See [docs/evaluation.md](docs/evaluation.md).
 
-**Primary entry point:** `run_pipeline.py` (run from project root). `notebooks/ebm_lora_pipeline.ipynb` is an earlier draft and does not match the current split or feature set.
+**Primary entry point:** `run_pipeline.py` (run from project root). `notebooks/ebm_lora_pipeline.ipynb` is an archived draft and does not match the current split or feature set.
 
 > *For the operator in regulated industrial operations, explainability is not an ML metric—it is a safety and compliance metric. I chose EBM because it allows an engineer to validate the physics of the model by looking at the behaviour curves, and even correct them manually if they contradict their experience. I prefer a model that a human can understand and control over a "black box" that is marginally more accurate but no one dares to use in safety-critical or cross-border deployments.*
 
-> *To optimize performance and operational sustainability, I designed a cascading inference architecture: First, a deterministic module (TF-IDF) scans reports for mandatory regulatory risk terms. This covers 80% of critical cases with near-zero computational cost and total explainability. Only if this module does not detect explicit risk do we activate the probabilistic module (TinyBERT) to semantically analyze the text and detect implicit or poorly worded risks. This ensures we never miss an obvious alert and reserve heavy computation only where it adds real marginal value.*
+> *The published text path is frozen TinyBERT on structured plant strings (name, fuel, capacity, country). A TF-IDF cascade that scans maintenance reports is a design target, not this version. `benchmark_latency.py` times a proxy vectorizer. The 80% Phase 1 resolution in that benchmark is a design assumption, not measured production traffic.*
 
 ---
 
@@ -21,9 +21,9 @@ Pipeline: WRI Global Power Plant Database + ESG/country data → Explainable Boo
 
 The Streamlit application is a **real-time safety risk assessment dashboard**. It acts as a second opinion for plant operators by combining structured operational data with unstructured text.
 
-1. **Hybrid data ingestion:** It takes **physical parameters** (Capacity, Fuel Type, country) and **unstructured text** (e.g. maintenance logs or synthetic plant descriptions).
-2. **Risk processing:** Text is processed with a **hybrid NLP path** (TF-IDF for keywords in the roadmap; TinyBERT + PCA for semantic context in v1). Output is fed into an **Explainable Boosting Machine (EBM)**.
-3. **Transparent decision support:** The app outputs a **unitless risk score** (model proxy for ranking, not calibrated tCO₂/year) and **local EBM explanations**. Engineers can see *why* a plant ranks high (capacity, generation, fuel, and semantic PCs when embeddings were trained).
+1. **Data shown:** The ranking uses plant fields from the WRI extract (capacity, fuel, generation, commissioning year, country). The Screening tab embeds a free-text string with the same TinyBERT that was fit on structured plant descriptions. It does not read maintenance reports.
+2. **Risk processing:** v1 feeds TinyBERT principal components plus tabular features to an **Explainable Boosting Machine (EBM)**. There is no trained TF-IDF cascade in this version.
+3. **Transparent decision support:** The app outputs **`emission_proxy_score`** (legacy alias `CO2_est`), an exposure index for ranking, not tonnes of CO₂, and **local EBM explanations**. Engineers can see *why* a plant ranks high (capacity, generation, fuel, and semantic PCs when embeddings were trained).
 
 ### Business value for the operator (case-study framing)
 
@@ -46,20 +46,20 @@ Portfolio case study on **public WRI / World Bank / Kaggle data** — global ran
 
 | KPI | Meaning |
 |-----|---------|
-| **Plants in Top 10% Risk Tier** | Rows in export after fuel filter (~500 = top decile of N≈5000 inferred) |
-| **Critical Tier (Top 1%)** | `risk_rank` ≤ ceil(1% × N) (~50 plants) |
-| **Risk Score (mean, normalized)** | Mean proxy score — **not tonnes/year** |
+| **Plants in export** | Rows after the fuel filter. The file holds **3,500** plants from a universe of **34,936** (`run_metadata.json`) |
+| **Critical Tier (Top 1%)** | `risk_rank` ≤ 350 (1% of 34,936) |
+| **Risk Score (mean, normalized)** | Mean `emission_proxy_score` — **not tonnes** |
 | **Governance Status** | Parsed from `governance_drift_dashboard.html` (OK / WARN / **ALERT**) |
 
 ### Audit tiers (table + sidebar filter)
 
-Inferred universe **N ≈ len(CSV) × 10** (export is top 10% only):
+Universe **N = 34,936** is read from `visualizations/run_metadata.json`. It is not `len(CSV) × 10`.
 
-| Tier | Rule (global rank) | Typical count |
-|------|-------------------|---------------|
-| 🔴 **Critical** | ≤ 1% of N | ~50 |
-| 🟠 **High** | ≤ 5% of N | ~250 |
-| 🟡 **Monitor** | remainder of top 10% | ~250 |
+| Tier | Rule (global rank) | Rows in the 3,500-plant file |
+|------|-------------------|------------------------------|
+| 🔴 **Critical** | ≤ 1% of N (rank ≤ 350) | 350 |
+| 🟠 **High** | ≤ 5% of N (rank ≤ 1,747) | 1,397 |
+| 🟡 **Monitor** | rank 1,748–3,500 | 1,753 |
 
 Column **`Tier`** is shown between `Plant_Name` and `country` (display only; CSV unchanged). Sidebar: fuel multiselect + tier multiselect + download `industrial_ai_risk_audit.csv`.
 
@@ -79,25 +79,31 @@ Collapsible **📋 Known limitations** documents: `Emission_ratio` stays out of 
 
 ## Pipeline design (governance & credibility)
 
-- **CO₂ model:** Engineering-credible formula: `CO2 = generation × emission_factor[fuel] × load_factor × efficiency(fuel) × age_degradation × (1 - ccs_capture_rate)`. All factors are configurable and documented in `run_pipeline.py` (no black box).
-- **Target-derived column (`Emission_ratio`):** `CO2_est / country total` is written on the audit export. It is **not** an EBM feature unless `python run_pipeline.py --include-emission-ratio` is used. The default R² in [docs/evaluation.md](docs/evaluation.md) is without that column.
-- **Temporal split:** Train = older assets (commission_year ≤ 2015), test = newer (simulates real deployment). Fallback to random split if commissioning_year is missing or sample sizes are too small.
-- **Screening Scenario Simulation:** The app tab for text-based risk is named **Screening Scenario Simulation** (not "Live Prediction") and includes a disclaimer: partial inputs, early screening only, use risk ranking for operational decisions. Top EBM contributions are mapped to **suggested actions** (e.g. Fuel_Gas ↑ → Combustion tuning audit).
+- **Exposure index:** `emission_proxy_score = generation × fuel factor × load factor × efficiency weight × age weight × (1 − CCS)`. `CO2_est` is the same series under the old name. Annual generation already includes utilization; the extra load-factor weight is intentional for this index and is not a second physical emission term. The efficiency weight sits in the numerator. A tonne estimate would need fuel consumed and would put efficiency in the denominator. This version does not report tonnes.
+- **Target-derived column (`Emission_ratio`):** `emission_proxy_score / country total` is written on the audit export. It is **not** an EBM feature unless `python run_pipeline.py --include-emission-ratio` is used. The default R² in [docs/evaluation.md](docs/evaluation.md) is without that column.
+- **Temporal split:** Train = commissioning year ≤ 2010 (10,661 plants). Validation = 2011–2015 (3,737 plants); the operating threshold **0.1506** is frozen here and is not refit on test. Test = year > 2015 (3,049 plants). The 17,489 plants with no commissioning year are scored for ranking only and stay out of train, validation, and test. A random 60/20/20 split is used only when the temporal cohorts are too small.
+- **Screening Scenario Simulation:** Free text is embedded with the same TinyBERT revision as training (`model_config.py`, optional `TINYBERT_REVISION`). The encoder saw structured plant strings, not maintenance reports. The tab is an embedding demonstration.
 
 ---
 
 ## Project structure
 
 ```
-industrial-ai-governance-portfolio/
+industrial-ai-governance-portal/
 ├── global_power_plant_database.csv   # WRI plant-level (or global_power_plant.csv)
 ├── Carbon_(CO2)_Emissions_by_Country.csv   # Kaggle CO2 by country (used if esg_country.csv missing)
 ├── esg_country.csv                    # Optional: country-level ESG (takes precedence if present)
+├── run_pipeline.py                    # Primary entry point
+├── benchmark_latency.py               # CPU latency of the proxy cascade
+├── app.py                             # Streamlit: Industrial AI Governance Portal
 ├── notebooks/
-│   └── ebm_lora_pipeline.ipynb
-├── visualizations/          # Outputs (e.g. Plotly HTML)
-├── docs/                    # Evaluation, playbook, explainability, roadmap
-├── app.py                   # Streamlit: Industrial AI Governance Portal
+│   └── ebm_lora_pipeline.ipynb        # Archived draft
+├── tests/
+├── .github/
+│   └── workflows/
+│       └── tests.yml
+├── visualizations/                    # Outputs (e.g. Plotly HTML)
+├── docs/                              # Evaluation, playbook, explainability, roadmap
 ├── requirements.txt
 └── README.md
 ```
@@ -108,11 +114,11 @@ industrial-ai-governance-portfolio/
 
 | Level      | Variables |
 |-----------|-----------|
-| **Plant** | `country`, `primary_fuel` / `Fuel`, `capacity_mw` / `Capacity`, `generation_gwh` / `Generation`, `CO2_est` |
+| **Plant** | `country`, `primary_fuel` / `Fuel`, `capacity_mw` / `Capacity`, `generation_gwh` / `Generation`, `emission_proxy_score` (legacy alias `CO2_est`) |
 | **Country** | `country`, `Total_Emissions`, `CO2_per_capita`, `co2_intensity_inverse` (inverted CO₂ per capita, not a full ESG index). Optional `esg_country.csv` is merged when it sits next to the Kaggle file. |
-| **Merged** | `Emission_ratio` = CO2_est / exogenous country total (Kaggle `Total_Emissions`; no sum of CO2_est) |
+| **Merged** | `Emission_ratio` = emission_proxy_score / exogenous country total (Kaggle `Total_Emissions`; no sum of the plant index) |
 
-The notebook normalizes common column-name variants (e.g. WRI lowercase vs World Bank).
+`run_pipeline.py` normalizes common column-name variants (e.g. WRI lowercase vs World Bank).
 
 ---
 
@@ -146,9 +152,9 @@ Place all files in the **project root** (same folder as `run_pipeline.py`). If W
 - **Link:** [World Bank ESG Data](https://databank.worldbank.org/source/environment-social-and-governance-(esg)-data)  
 - **Format:** Export to CSV (select indicators, then export).  
 - **Suggested indicators:** `EN.ATM.CO2E.PC`, `EN.ATM.CO2E.KT`, `EG.USE.PCAP.KG.OE`, `CC.EST` (governance).  
-- Ensure the export has a **country** (or **Country**) column and a **year**; for the pilot, use one year or aggregate (e.g. 2020–2022).  
+- Ensure the export has a **country** (or **Country**) column. If it has several years, the pipeline keeps the **latest year per ISO-3**. If it has no year column, it keeps **one row per ISO-3** (the first row). The contract used is stored in `run_metadata.json` under `country_source`.  
 - Save as: **`esg_country.csv`** in the project root.  
-- If your export uses different names, add columns: `ESG_score` (0–100) and `Total_Emissions` (or equivalent CO2 total) so the notebook can merge and compute `Emission_ratio`.
+- If your export uses different names, add columns: `ESG_score` (0–100) and `Total_Emissions` (or equivalent CO2 total) so `run_pipeline.py` can merge and compute `Emission_ratio`.
 
 ### 3. Kaggle CO2 by country (integrated)
 
@@ -177,58 +183,93 @@ Place all files in the **project root** (same folder as `run_pipeline.py`). If W
    pip install -r requirements.txt
    ```
 
-2. **Place data files** (see **Data checklist** above)  
-   Required: `global_power_plant_database.csv`, `Carbon_(CO2)_Emissions_by_Country.csv` in the project root. Optional: `esg_country.csv`.
+2. **Place data files** (see **Data checklist** above)
 
-3. **Run the pipeline** (recommended)  
-   From the project root: `python run_pipeline.py` — prints metrics for `docs/evaluation.md` and writes `visualizations/risk_ranking_top10pct.csv` and `governance_drift_dashboard.html`.  
-   Or: `.\install_and_run.ps1` (PowerShell) — installs deps and runs the pipeline (uses Python 3.12 from `%LOCALAPPDATA%\Programs\Python\Python312` if present).
+   Required: `global_power_plant_database.csv` and `Carbon_(CO2)_Emissions_by_Country.csv` in the project root. Optional: `esg_country.csv`.
 
-4. **Run the notebook** (optional, same logic)  
-   Open `notebooks/ebm_lora_pipeline.ipynb` in Cursor (or Jupyter) and run all cells. Run from project root or adjust `BASE` in the notebook if needed.
+3. **Run the pipeline** (recommended)
 
-5. **Outputs**  
-   - R² and EBM global explanation in the notebook.  
-   - **Governance & drift dashboard:** data drift (PSI per feature) and prediction drift (train vs test); status OK/WARN/ALERT; saved as `visualizations/governance_drift_dashboard.html`.  
-   - **Risk ranking (regression-based):** top 10% of plants by predicted CO2 (`risk_score`) for audit prioritization; saved as `visualizations/risk_ranking_top10pct.csv`. Prefer this over binary red/green labels (see [docs/evaluation.md](docs/evaluation.md)).  
-   - Other Plotly plots and saved HTML in `visualizations/`.  
-   - **Evaluation:** hold-out metrics, the 0.1506 operating point, and CPU latency are in [docs/evaluation.md](docs/evaluation.md) (not in the notebook).
+   From the project root:
 
-6. **Streamlit dashboard**  
+   ```bash
+   python run_pipeline.py
+   ```
+
+   This prints metrics for `docs/evaluation.md` and writes `visualizations/risk_ranking_top10pct.csv` and `visualizations/governance_drift_dashboard.html`.
+
+   On Windows PowerShell, this script installs dependencies and runs the same pipeline (Python 3.12 from `%LOCALAPPDATA%\Programs\Python\Python312` if present):
+
+   ```powershell
+   .\install_and_run.ps1
+   ```
+
+4. **Notebook (archived draft)**
+
+   `notebooks/ebm_lora_pipeline.ipynb` is an archived draft. It does not match the current split or feature set. Use `run_pipeline.py`.
+
+5. **Outputs**
+
+   - **Governance & drift dashboard:** cohort drift (PSI per feature) and prediction drift (train cohort vs test cohort); status OK/WARN/ALERT; saved as `visualizations/governance_drift_dashboard.html`.
+   - **Risk ranking:** top 3,500 plants by `emission_proxy_score` (`visualizations/risk_ranking_top10pct.csv`). Universe size is `run_metadata.json` (`universe_count` 34,936), not `len(CSV) × 10`. Prefer this list over a binary label (see [docs/evaluation.md](docs/evaluation.md)).
+   - Other Plotly plots and saved HTML in `visualizations/`.
+   - **Evaluation:** hold-out metrics, the 0.1506 operating point, and CPU latency are in [docs/evaluation.md](docs/evaluation.md).
+
+6. **Streamlit dashboard**
+
    ```bash
    pip install streamlit
    streamlit run app.py
-   ```  
+   ```
+
    See [Streamlit dashboard](#streamlit-dashboard-apppy) above. Requires pipeline outputs in `visualizations/`.
 
-7. **Full documentation .docx (optional)**  
-   `python generate_full_docx.py` → `visualizations/Enterprise_EBM_LoRA_Full_Documentation.docx` (all .md + Streamlit guide).
+7. **Full documentation .docx (optional)**
 
-8. **Pilot report .docx (optional)**  
-   `python generate_report_docx.py` → `visualizations/EBM_TinyBERT_Pilot_Report.docx`.
+   ```bash
+   python generate_full_docx.py
+   ```
 
-9. **Tests (optional)**  
-   `python -m pytest tests/ -v` — pipeline + app path/CSV tests (`pytest` in `requirements.txt`).
+   Writes `visualizations/Enterprise_EBM_LoRA_Full_Documentation.docx` (all Markdown files plus a Streamlit guide).
+
+8. **Pilot report .docx (optional)**
+
+   ```bash
+   python generate_report_docx.py
+   ```
+
+   Writes `visualizations/EBM_TinyBERT_Pilot_Report.docx`.
+
+9. **Tests (optional)**
+
+   ```bash
+   python -m pytest tests/ -v
+   ```
+
+   Pipeline and app path/CSV tests (`pytest` is listed in `requirements.txt`).
 
 ---
 
 ## Recommended features (EBM-friendly)
 
-- **Plant-level:** `capacity_mw` (normalized), `primary_fuel` (one-hot), `generation_gwh`, `co2_estimated` (from fuel).  
-- **Country-level:** `co2_per_capita`, `total_co2`, `energy_use_per_capita`, `esg_proxy_score` (normalized).  
-All tabular, explainable, and auditable.
+These are inputs. `emission_proxy_score` (legacy alias `CO2_est`) is the target proxy, not an input feature.
+
+- **Plant-level:** `Capacity_norm`, `Generation_norm`, `commissioning_year`, and one-hot `Fuel_*`.
+- **Country-level:** `CO2_per_capita`, `Total_Emissions`, `co2_intensity_inverse` (inverted CO₂ per capita, not a full ESG index).
+- **Text (when embeddings are on):** `bert_0`…`bert_9`.
+
+All of these columns are tabular, explainable, and auditable. `Emission_ratio` is written on the export and is not a default input.
 
 ---
 
 ## Governance & drift monitoring
 
-The notebook includes a **governance dashboard** (Step 6) that monitors:
+`run_pipeline.py` writes the governance dashboard. PSI and the Kolmogorov–Smirnov comparison are cohort drift: the older training plants versus the newer test plants. This is not a live production monitor.
 
-- **Data drift:** Population Stability Index (PSI) per feature between training and test (live proxy). Features above threshold are flagged (WARN/ALERT).
-- **Prediction drift:** Train vs test prediction distribution (Kolmogorov–Smirnov test). Significant shift suggests model behaviour change.
-- **Status:** OK / WARN / ALERT for proactive retraining or rollback.
+- **Data drift:** Population Stability Index (PSI) per feature between the training cohort and the test cohort. `commissioning_year` is left out of the status, because that age gap is built into the split. Features at or above 0.25 are ALERT; features from 0.15 up to 0.25 are WARN.
+- **Prediction drift:** Train-cohort versus test-cohort score distribution (Kolmogorov–Smirnov). A shift here means the score distribution moved between those two cohorts.
+- **Status:** OK / WARN / ALERT.
 
-Output: `visualizations/governance_drift_dashboard.html`. Thresholds (e.g. `DRIFT_PSI_WARN`, `DRIFT_PSI_ALERT`) can be tuned in the notebook.
+Output: `visualizations/governance_drift_dashboard.html`. Thresholds `DRIFT_PSI_WARN` (0.15) and `DRIFT_PSI_ALERT` (0.25) are set in `run_pipeline.py`.
 
 ---
 
