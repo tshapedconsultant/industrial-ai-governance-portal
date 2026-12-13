@@ -228,15 +228,15 @@ def _governance_metric_display(status: str) -> tuple[str, str]:
 
 
 @st.cache_resource
-def _load_artifacts(artifact_mtime: float):
-    """Load EBM, PCA adapter, feature names, and default row. Cache key is the newest artifact mtime.
+def _load_artifacts(artifact_bundle_id: str):
+    """Unpickle the PCA and EBM cached for one sealed bundle id.
 
-    The bundle manifest and file hashes are checked before either joblib file is unpickled.
+    Callers must run verify_artifact_bundle on every rerun before this lookup.
+    A cache hit does not re-read the manifest, so the bundle id is only a cache key.
     """
-    del artifact_mtime  # cache key only
+    del artifact_bundle_id  # cache key only
     import json
     import joblib
-    model_config.verify_artifact_bundle(VIZ_DIR)
     try:
         if not (
             os.path.isfile(PCA_PATH)
@@ -254,6 +254,12 @@ def _load_artifacts(artifact_mtime: float):
         return ebm, pca, feature_names, default_row
     except Exception:
         return None, None, None, None
+
+
+def _open_verified_artifacts():
+    """Check the manifest on every rerun, then reuse the models cached for that bundle id."""
+    bundle = model_config.verify_artifact_bundle(VIZ_DIR)
+    return bundle, _load_artifacts(bundle["artifact_bundle_id"])
 
 
 def _build_feature_row_from_ranking(
@@ -351,12 +357,6 @@ st.markdown("---")
 # ---------------------------------------------------------------------------
 st.sidebar.header("🎛️ Audit Filters")
 _sidebar_metrics = _load_pipeline_metrics(METRICS_JSON, _file_mtime(METRICS_JSON))
-_artifact_stamp = max(
-    _file_mtime(PCA_PATH),
-    _file_mtime(EBM_PATH),
-    _file_mtime(FEATURES_PATH),
-    _file_mtime(DEFAULT_ROW_PATH),
-)
 _op_thresh = (_sidebar_metrics or {}).get("threshold_operational")
 _op_thresh_txt = f"{_op_thresh:.4f}" if isinstance(_op_thresh, (int, float)) else "—"
 st.sidebar.caption(f"Pipeline v1.0 | Operational threshold {_op_thresh_txt} (chosen on validation for recall ≥80%)")
@@ -603,7 +603,7 @@ with tab4:
         "Listed risk_score is the score from the full pipeline export."
     )
     try:
-        artifacts_rank = _load_artifacts(_artifact_stamp)
+        _bundle_rank, artifacts_rank = _open_verified_artifacts()
     except RuntimeError as bundle_error:
         st.error(str(bundle_error))
         artifacts_rank = (None, None, None, None)
@@ -672,9 +672,10 @@ with tab5:
         "(name, fuel, capacity, country), not on maintenance reports. Free text here shows how an embedding moves the surrogate score. "
         "It is not a detector of operational faults. Tabular inputs other than the text embedding stay at training medians."
     )
+    bundle = None
     bundle_error = None
     try:
-        artifacts = _load_artifacts(_artifact_stamp)
+        bundle, artifacts = _open_verified_artifacts()
     except RuntimeError as revision_error:
         bundle_error = str(revision_error)
         artifacts = (None, None, None, None)
@@ -688,15 +689,8 @@ with tab5:
         )
     else:
         ebm, pca, feature_names, default_row = artifacts
-        bundle = None
-        revision_conflict = False
-        try:
-            bundle = model_config.verify_artifact_bundle(VIZ_DIR)
-        except RuntimeError as revision_error:
-            revision_conflict = True
-            st.error(str(revision_error))
         artifact_revision = bundle.get("tinybert_revision_resolved") if bundle else None
-        if artifact_revision is None and not revision_conflict:
+        if not artifact_revision:
             st.error(
                 "Screening is blocked. The saved PCA and EBM do not record the TinyBERT commit they were fit with."
             )

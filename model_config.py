@@ -161,12 +161,7 @@ def publish_artifact_bundle(viz_dir, tinybert_revision):
             )
         hashes[key] = _sha256_file(path)
     revision = str(tinybert_revision).strip()
-    material = json.dumps(
-        {"sha256": hashes, "tinybert_revision_resolved": revision},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    bundle_id = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    bundle_id = compute_artifact_bundle_id(hashes, revision)
     manifest = {
         "artifact_bundle_id": bundle_id,
         "tinybert_model_id": MODEL_ID,
@@ -197,6 +192,16 @@ def _read_json(path):
         raise RuntimeError(f"{os.path.basename(path)} is not valid JSON.") from exc
 
 
+def compute_artifact_bundle_id(hashes, tinybert_revision):
+    """Identifier of one sealed run: the four file hashes plus the TinyBERT commit."""
+    material = json.dumps(
+        {"sha256": hashes, "tinybert_revision_resolved": str(tinybert_revision).strip()},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
 def load_published_bundle(viz_dir):
     path = os.path.join(viz_dir, MANIFEST_NAME)
     if not os.path.isfile(path):
@@ -216,16 +221,26 @@ def verify_artifact_bundle(viz_dir):
             "It is published only after the PCA, the EBM, the feature names, and the default row are all saved."
         )
     recorded = manifest["sha256"]
+    hashes = {}
     for key, name in BUNDLE_FILES:
         path = os.path.join(viz_dir, name)
         if not os.path.isfile(path):
             raise RuntimeError(f"{name} is missing from the artifact bundle.")
         digest = _sha256_file(path)
+        hashes[key] = digest
         if digest != recorded.get(key):
             raise RuntimeError(
                 f"{name} does not match artifact bundle {manifest['artifact_bundle_id']}. "
                 "The PCA and the EBM are not from the same completed run."
             )
+    revision = str(manifest.get("tinybert_revision_resolved") or "").strip()
+    if not revision:
+        raise RuntimeError("The artifact manifest does not record the TinyBERT revision used to seal the bundle.")
+    expected_id = compute_artifact_bundle_id(hashes, revision)
+    if manifest.get("artifact_bundle_id") != expected_id:
+        raise RuntimeError(
+            "artifact_bundle_id does not match the file hashes and TinyBERT revision in the manifest."
+        )
     metadata_path = os.path.join(viz_dir, "run_metadata.json")
     if os.path.isfile(metadata_path):
         metadata = _read_json(metadata_path)

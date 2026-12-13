@@ -525,8 +525,13 @@ class TestMetricProtocol:
         assert "model_config.require_artifact_revision(" in app_text
         assert "_load_bert(artifact_revision, model_config.model_revision())" in app_text
         assert "load_tinybert(revision=requested_revision)" in app_text
-        loader = app_text.split("def _load_artifacts", 1)[1].split("def _build_feature_row", 1)[0]
-        assert loader.index("verify_artifact_bundle") < loader.index("joblib.load")
+        opener = app_text.split("def _open_verified_artifacts", 1)[1].split("def _build_feature_row", 1)[0]
+        loader = app_text.split("def _load_artifacts", 1)[1].split("def _open_verified_artifacts", 1)[0]
+        assert "verify_artifact_bundle(VIZ_DIR)" in opener
+        assert '_load_artifacts(bundle["artifact_bundle_id"])' in opener
+        assert "model_config.verify_artifact_bundle" not in loader
+        assert "joblib.load" in loader
+        assert "_artifact_stamp" not in app_text
 
 
 def _sealed_bundle(tmp_path, revision):
@@ -601,3 +606,62 @@ def test_active_streamlit_process_loads_the_new_tinybert_revision(monkeypatch):
     assert second == second_revision
     assert cached_again == second_revision
     load_bert.clear()
+
+
+def test_bundle_id_must_match_the_declared_hashes_and_revision(tmp_path):
+    import json
+    import model_config
+    viz = _sealed_bundle(tmp_path, model_config.PINNED_REVISION)
+    manifest_path = viz / model_config.MANIFEST_NAME
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    original_id = payload["artifact_bundle_id"]
+    assert original_id == model_config.compute_artifact_bundle_id(
+        payload["sha256"], payload["tinybert_revision_resolved"]
+    )
+    payload["artifact_bundle_id"] = "f" * 64
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="artifact_bundle_id does not match"):
+        model_config.verify_artifact_bundle(viz)
+    payload["artifact_bundle_id"] = original_id
+    payload["tinybert_revision_resolved"] = "c" * 40
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="artifact_bundle_id does not match"):
+        model_config.verify_artifact_bundle(viz)
+
+
+def test_artifact_cache_rechecks_the_bundle_on_every_rerun():
+    streamlit = pytest.importorskip("streamlit")
+    state = {"bundle_id": "bundle-a", "ok": True}
+    checks = []
+    loads = []
+
+    def verify():
+        checks.append(state["bundle_id"])
+        if not state["ok"]:
+            raise RuntimeError("artifact_bundle_id does not match the file hashes and TinyBERT revision in the manifest.")
+        return {"artifact_bundle_id": state["bundle_id"]}
+
+    @streamlit.cache_resource
+    def load_artifacts(artifact_bundle_id):
+        loads.append(artifact_bundle_id)
+        return artifact_bundle_id
+
+    def open_verified():
+        bundle = verify()
+        return bundle, load_artifacts(bundle["artifact_bundle_id"])
+
+    load_artifacts.clear()
+    open_verified()
+    open_verified()
+    assert checks == ["bundle-a", "bundle-a"]
+    assert loads == ["bundle-a"]
+    state["ok"] = False
+    with pytest.raises(RuntimeError, match="artifact_bundle_id does not match"):
+        open_verified()
+    assert loads == ["bundle-a"]
+    state["ok"] = True
+    state["bundle_id"] = "bundle-b"
+    opened = open_verified()
+    assert opened[1] == "bundle-b"
+    assert loads == ["bundle-a", "bundle-b"]
+    load_artifacts.clear()
