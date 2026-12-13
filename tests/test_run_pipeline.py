@@ -584,7 +584,7 @@ def test_incomplete_publish_does_not_replace_the_manifest(tmp_path):
 
 
 def test_active_streamlit_process_loads_the_new_tinybert_revision(monkeypatch):
-    streamlit = pytest.importorskip("streamlit")
+    import streamlit
     import model_config
     calls = []
 
@@ -630,7 +630,7 @@ def test_bundle_id_must_match_the_declared_hashes_and_revision(tmp_path):
 
 
 def test_artifact_cache_rechecks_the_bundle_on_every_rerun():
-    streamlit = pytest.importorskip("streamlit")
+    import streamlit
     state = {"bundle_id": "bundle-a", "ok": True}
     checks = []
     loads = []
