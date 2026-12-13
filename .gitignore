@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+*.egg-info/
+
+# Third-party branded artifacts kept on disk, not in the public tree
+Swot Equinor.pdf
+visualizations/EBM_LoRA_Pilot_Report_Equinor.docx
+visualizations/Equinor_EBM_LoRA_Full_Documentation.docx

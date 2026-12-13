@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Enterprise EBM + LoRA — Pipeline Flow Diagram</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #f5f7fa;
+      margin: 0;
+      padding: 24px;
+      color: #1a1a2e;
+    }
+    h1 {
+      text-align: center;
+      color: #16213e;
+      margin-bottom: 8px;
+    }
+    .subtitle {
+      text-align: center;
+      color: #666;
+      margin-bottom: 32px;
+      font-size: 0.95rem;
+    }
+    .diagram {
+      max-width: 1000px;
+      margin: 0 auto;
+      background: #fff;
+      border-radius: 12px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+      padding: 32px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .node {
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      text-align: center;
+      min-width: 100px;
+    }
+    .node--input {
+      background: #e8f4f8;
+      border: 1px solid #0d7377;
+      color: #0d7377;
+    }
+    .node--process {
+      background: #fff4e6;
+      border: 1px solid #e07c24;
+      color: #b85c38;
+    }
+    .node--model {
+      background: #ede7f6;
+      border: 1px solid #5e35b1;
+      color: #4527a0;
+    }
+    .node--output {
+      background: #e8f5e9;
+      border: 1px solid #2e7d32;
+      color: #1b5e20;
+    }
+    .node--optional {
+      background: #fce4ec;
+      border: 1px dashed #c2185b;
+      color: #880e4f;
+    }
+    .arrow {
+      color: #666;
+      font-size: 18px;
+      margin: 0 4px;
+      flex-shrink: 0;
+    }
+    .arrow-vertical {
+      display: block;
+      text-align: center;
+      margin: 4px 0;
+      color: #666;
+    }
+    .section-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #888;
+      margin: 20px 0 8px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid #eee;
+    }
+    .branch {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0;
+    }
+    .branch-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      justify-content: center;
+      margin-top: 28px;
+      padding-top: 20px;
+      border-top: 1px solid #eee;
+      font-size: 12px;
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend .node { padding: 4px 10px; min-width: auto; }
+    .app-section {
+      margin-top: 40px;
+      padding-top: 24px;
+      border-top: 2px solid #0d7377;
+    }
+    .app-section h2 { font-size: 1.1rem; color: #16213e; margin-bottom: 16px; }
+  </style>
+</head>
+<body>
+  <h1>🛡️ Enterprise EBM + LoRA — Pipeline Flow</h1>
+  <p class="subtitle">Data → Clean → Features → EBM → Metrics &amp; Risk Ranking</p>
+
+  <div class="diagram">
+    <div class="section-label">Inputs</div>
+    <div class="row">
+      <div class="node node--input">Plant CSV<br><small>(WRI)</small></div>
+      <span class="arrow">+</span>
+      <div class="node node--input">Kaggle CO₂<br><small>by Country</small></div>
+    </div>
+
+    <span class="arrow-vertical">↓</span>
+
+    <div class="section-label">Load &amp; Normalize</div>
+    <div class="row">
+      <div class="node node--process">load_plant</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">load_country</div>
+    </div>
+
+    <span class="arrow-vertical">↓</span>
+
+    <div class="section-label">Clean &amp; CO₂ Formula</div>
+    <div class="row">
+      <div class="node node--process">clean_plant</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">add_commissioning_year</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">co2_engineering</div>
+    </div>
+
+    <span class="arrow-vertical">↓</span>
+
+    <div class="section-label">Feature Engineering</div>
+    <div class="row">
+      <div class="node node--process">get_dummies(Fuel)</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">Capacity_norm<br>Generation_norm</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">merge(country)</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">Emission_ratio<br><small>(exogenous only)</small></div>
+    </div>
+
+    <span class="arrow-vertical">↓</span>
+
+    <div class="section-label">Text → Embeddings</div>
+    <div class="row">
+      <div class="node node--process">build_text_column</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">BERT-tiny<br>CLS 128-dim</div>
+      <span class="arrow">→</span>
+      <div class="node node--model">PCA(10)</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">bert_0 … bert_9</div>
+    </div>
+
+    <span class="arrow-vertical">↓</span>
+
+    <div class="section-label">Train / Test Split &amp; Model</div>
+    <div class="row">
+      <div class="node node--process">build_feature_matrix</div>
+      <span class="arrow">→</span>
+      <div class="node node--process">temporal_split<br><small>commission_year ≤ 2015</small></div>
+      <span class="arrow">→</span>
+      <div class="node node--model">EBM.fit</div>
+    </div>
+
+    <span class="arrow-vertical">↓</span>
+
+    <div class="section-label">Artifacts &amp; Outputs</div>
+    <div class="row">
+      <div class="node node--output">pca_adapter.joblib</div>
+      <div class="node node--output">ebm_model.joblib</div>
+      <div class="node node--output">ebm_feature_names.json</div>
+      <div class="node node--output">ebm_default_row.json</div>
+    </div>
+    <div class="row">
+      <div class="node node--output">risk_ranking_top10pct.csv</div>
+      <div class="node node--output">governance_drift_dashboard.html</div>
+    </div>
+
+    <span class="arrow-vertical">↓</span>
+
+    <div class="section-label">Metrics (printed)</div>
+    <div class="row">
+      <div class="node node--process">R², RMSE, MAE</div>
+      <div class="node node--process">Precision, Recall, F1</div>
+      <div class="node node--process">PR curve, threshold 0.0737</div>
+      <div class="node node--process">PSI drift, governance status</div>
+    </div>
+
+    <div class="app-section">
+      <h2>Streamlit App (streamlit run app.py)</h2>
+      <div class="row">
+        <div class="node node--input">visualizations/*</div>
+        <span class="arrow">→</span>
+        <div class="node node--process">Load CSV + artifacts</div>
+        <span class="arrow">→</span>
+        <div class="node node--output">Tab 1: Risk Ranking</div>
+        <div class="node node--output">Tab 2: Distribution</div>
+        <div class="node node--output">Tab 3: Governance</div>
+        <div class="node node--optional">Tab 4: Screening<br>BERT→PCA→EBM</div>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span><span class="node node--input">Input</span> Data sources</span>
+      <span><span class="node node--process">Process</span> Transform / step</span>
+      <span><span class="node node--model">Model</span> EBM / PCA</span>
+      <span><span class="node node--output">Output</span> Artifacts / exports</span>
+      <span><span class="node node--optional">Optional</span> Partial-input flow</span>
+    </div>
+  </div>
+</body>
+</html>

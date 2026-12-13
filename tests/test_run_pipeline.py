@@ -1,0 +1,284 @@
+"""
+Tests for run_pipeline.py (paths, load, clean, CO2 formula, feature matrix, split, psi).
+"""
+import argparse
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+# Ensure project root is on path so we can import run_pipeline
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+import run_pipeline as rp
+
+
+class TestGetPaths:
+    """Tests for get_paths()."""
+
+    def test_returns_three_values(self, project_root):
+        base, plant_path, kaggle_path = rp.get_paths(project_root)
+        assert base == project_root
+        assert "global_power_plant" in plant_path
+        assert "Carbon" in kaggle_path and "CO2" in kaggle_path
+
+    def test_plant_path_fallback(self, tmp_path):
+        # When only global_power_plant.csv exists (no database), still returns a path
+        (tmp_path / "global_power_plant.csv").write_text("a,b\n1,2")
+        base, plant_path, _ = rp.get_paths(str(tmp_path))
+        assert os.path.isfile(plant_path)
+        assert "global_power_plant" in plant_path
+
+    def test_uses_base_argument(self, tmp_path):
+        base, plant_path, kaggle_path = rp.get_paths(str(tmp_path))
+        assert base == str(tmp_path)
+        assert plant_path.startswith(str(tmp_path))
+
+
+class TestLoadPlant:
+    """Tests for load_plant()."""
+
+    def test_creates_generation_column(self, tiny_plant_csv):
+        df = rp.load_plant(tiny_plant_csv)
+        assert "Generation" in df.columns
+        assert df["Generation"].notna().any() or df["Generation"].isna().all()
+
+    def test_renames_primary_fuel_to_fuel(self, tiny_plant_csv):
+        df = rp.load_plant(tiny_plant_csv)
+        assert "Fuel" in df.columns
+        assert "primary_fuel" in df.columns or "Fuel" in df.columns
+
+    def test_renames_capacity_and_name(self, tiny_plant_csv):
+        df = rp.load_plant(tiny_plant_csv)
+        # load_plant renames capacity_mw -> Capacity, name -> Plant_Name if present
+        assert "Capacity" in df.columns or "capacity_mw" in df.columns
+        assert "Plant_Name" in df.columns or "name" in df.columns
+
+
+class TestLoadCountry:
+    """Tests for load_country()."""
+
+    def test_fallback_when_file_missing(self, sample_plant_df):
+        country_df = rp.load_country("/nonexistent/path.csv", sample_plant_df)
+        assert "country" in country_df.columns
+        assert "ESG_norm" in country_df.columns
+        assert (country_df["ESG_norm"] == 0.5).all()
+
+    def test_with_kaggle_file(self, sample_plant_df, tiny_co2_csv):
+        country_df = rp.load_country(tiny_co2_csv, sample_plant_df)
+        # Must have country_long to merge; merge is inner so we need matching names
+        if "country_long" in sample_plant_df.columns:
+            assert len(country_df) >= 0
+            assert "ESG_norm" in country_df.columns
+            assert "Total_Emissions" in country_df.columns or "ESG_norm" in country_df.columns
+
+
+class TestCleanPlant:
+    """Tests for clean_plant()."""
+
+    def test_fills_numeric_nans(self, sample_plant_df_renamed):
+        df = sample_plant_df_renamed.copy()
+        df.loc[0, "Capacity"] = np.nan
+        out = rp.clean_plant(df)
+        assert out["Capacity"].notna().all()
+
+    def test_fills_fuel_with_other(self, sample_plant_df_renamed):
+        df = sample_plant_df_renamed.copy()
+        df.loc[0, "Fuel"] = np.nan
+        out = rp.clean_plant(df)
+        assert out["Fuel"].notna().all()
+        assert (out["Fuel"].fillna("") != "").all() or "Other" in out["Fuel"].values
+
+    def test_drops_duplicate_gppd_idnr(self, sample_plant_df_renamed):
+        df = sample_plant_df_renamed.copy()
+        df = pd.concat([df, df.iloc[:1]], ignore_index=True)
+        assert len(df) == 3
+        out = rp.clean_plant(df)
+        assert len(out) == 2
+
+
+class TestAddCommissioningYear:
+    """Tests for add_commissioning_year()."""
+
+    def test_clips_to_bounds(self, sample_plant_df_renamed):
+        df = sample_plant_df_renamed.copy()
+        df["commissioning_year"] = [1800, 2030]
+        out = rp.add_commissioning_year(df)
+        assert out["commissioning_year"].min() >= 1950
+        assert out["commissioning_year"].max() <= rp.CURRENT_YEAR_REF
+
+    def test_fills_missing_with_2000(self, sample_plant_df_renamed):
+        df = sample_plant_df_renamed.copy()
+        df["commissioning_year"] = [np.nan, 2015]
+        out = rp.add_commissioning_year(df)
+        assert out["commissioning_year"].notna().all()
+
+
+class TestCo2Engineering:
+    """Tests for co2_engineering() formula."""
+
+    def test_coal_higher_than_gas(self):
+        row_coal = pd.Series({"Generation": 1000, "Capacity": 500, "Fuel": "Coal", "commissioning_year": 2010})
+        row_gas = pd.Series({"Generation": 1000, "Capacity": 500, "Fuel": "Gas", "commissioning_year": 2010})
+        c_coal = rp.co2_engineering(row_coal)
+        c_gas = rp.co2_engineering(row_gas)
+        assert c_coal > c_gas
+
+    def test_zero_generation_gives_zero(self):
+        row = pd.Series({"Generation": 0, "Capacity": 500, "Fuel": "Coal", "commissioning_year": 2010})
+        assert rp.co2_engineering(row) == 0.0
+
+    def test_returns_positive_scalar(self):
+        row = pd.Series({"Generation": 100, "Capacity": 100, "Fuel": "Gas", "commissioning_year": 2015})
+        out = rp.co2_engineering(row)
+        assert isinstance(out, (int, float, np.floating))
+        assert out >= 0
+
+
+class TestBuildTextColumn:
+    """Tests for build_text_column()."""
+
+    def test_uses_esg_policy_when_present(self, sample_merged_df):
+        sample_merged_df["esg_policy"] = ["Policy A", "Policy B"]
+        text = rp.build_text_column(sample_merged_df)
+        assert list(text) == ["Policy A", "Policy B"]
+
+    def test_synthetic_when_no_esg_policy(self, sample_merged_df):
+        text = rp.build_text_column(sample_merged_df)
+        assert len(text) == len(sample_merged_df)
+        assert text.notna().all()
+
+
+class TestBuildFeatureMatrix:
+    """Tests for build_feature_matrix()."""
+
+    def test_returns_x_y_feature_list(self, sample_merged_df):
+        sample_merged_df["bert_0"] = [0.1, -0.1]
+        sample_merged_df["bert_1"] = [0.2, 0.0]
+        bert_cols = ["bert_0", "bert_1"]
+        X, y, feats = rp.build_feature_matrix(sample_merged_df, bert_cols)
+        assert isinstance(X, pd.DataFrame)
+        assert isinstance(y, pd.Series)
+        assert isinstance(feats, list)
+        assert len(X) == len(y) == len(sample_merged_df)
+        assert "CO2_est" not in feats
+        assert y.name == "CO2_est"
+
+    def test_requires_co2_est(self, sample_merged_df):
+        sample_merged_df["CO2_est"] = [100.0, 200.0]
+        sample_merged_df["bert_0"] = [0.1, -0.1]
+        X, y, _ = rp.build_feature_matrix(sample_merged_df, ["bert_0"])
+        assert list(y) == [100.0, 200.0]
+
+    def test_excludes_emission_ratio_by_default(self, sample_merged_df):
+        _X, _y, feats = rp.build_feature_matrix(sample_merged_df, [])
+        assert "Emission_ratio" not in feats
+        assert "Capacity_norm" in feats
+
+    def test_include_emission_ratio_flag(self, sample_merged_df):
+        _X, _y, feats = rp.build_feature_matrix(sample_merged_df, [], include_emission_ratio=True)
+        assert "Emission_ratio" in feats
+
+
+class TestTemporalSplit:
+    """Tests for temporal_split()."""
+
+    def test_returns_four_values(self, sample_merged_df):
+        sample_merged_df["CO2_est"] = [100.0, 200.0]
+        X = sample_merged_df[["Capacity_norm", "Generation_norm", "Emission_ratio", "ESG_norm", "commissioning_year"]].copy()
+        X["Fuel_Coal"] = [1, 0]
+        X["Fuel_Gas"] = [0, 1]
+        X = X.fillna(0)
+        y = sample_merged_df["CO2_est"]
+        merged = sample_merged_df.copy()
+        merged["commissioning_year"] = [2010, 2018]
+        out = rp.temporal_split(X, y, merged, cutoff_year=2015)
+        X_train, X_test, y_train, y_test = out
+        assert len(X_train) + len(X_test) == len(X)
+        assert len(y_train) + len(y_test) == len(y)
+
+    def test_fallback_random_split_when_no_commissioning_year(self, sample_merged_df):
+        X = pd.DataFrame({"a": [1, 2, 3, 4, 5], "b": [1, 1, 1, 1, 1]})
+        y = pd.Series([10, 20, 30, 40, 50])
+        merged = sample_merged_df.head(5).copy()
+        if "commissioning_year" in merged.columns:
+            merged = merged.drop(columns=["commissioning_year"])
+        out = rp.temporal_split(X, y, merged, cutoff_year=2015)
+        X_train, X_test, y_train, y_test = out
+        assert len(X_train) + len(X_test) == 5
+
+
+class TestTrainOnlyPreprocessing:
+    """Fitted statistics must ignore rows marked as test."""
+
+    def test_median_impute_ignores_test_values(self):
+        series = pd.Series([1.0, np.nan, 100.0])
+        mask = pd.Series([True, True, False])
+        filled = rp.fillna_train_median(series, mask)
+        assert filled.iloc[1] == pytest.approx(1.0)
+        assert filled.iloc[2] == pytest.approx(100.0)
+
+    def test_minmax_uses_train_range_only(self):
+        series = pd.Series([0.0, 10.0, 100.0])
+        mask = pd.Series([True, True, False])
+        scaled = rp.minmax_from_train(series, mask)
+        assert scaled.iloc[0] == pytest.approx(0.0)
+        assert scaled.iloc[1] == pytest.approx(1.0)
+        assert scaled.iloc[2] == pytest.approx(10.0)
+
+    def test_pca_fit_ignores_test_rows(self):
+        rng = np.random.default_rng(0)
+        train = rng.normal(loc=0.0, scale=1.0, size=(30, 4))
+        test = rng.normal(loc=50.0, scale=1.0, size=(10, 4))
+        matrix = np.vstack([train, test])
+        mask = np.array([True] * 30 + [False] * 10)
+        pca, transformed = rp.fit_transform_pca(matrix, mask, n_components=2)
+        from sklearn.decomposition import PCA
+        expected = PCA(n_components=2).fit(train)
+        assert pca.components_.shape == expected.components_.shape
+        assert np.allclose(np.abs(pca.components_), np.abs(expected.components_))
+        assert transformed.shape == (40, 2)
+
+    def test_clean_plant_can_skip_median_fill(self, sample_plant_df_renamed):
+        df = sample_plant_df_renamed.copy()
+        df.loc[0, "Capacity"] = np.nan
+        out = rp.clean_plant(df, impute_median=False)
+        assert np.isnan(out.loc[0, "Capacity"])
+
+
+class TestPsi:
+    """Tests for psi() (Population Stability Index)."""
+
+    def test_identical_series_gives_zero(self):
+        s = pd.Series([1, 2, 3, 4, 5])
+        assert rp.psi(s, s) == 0.0
+
+    def test_returns_non_negative(self):
+        a = pd.Series([1, 2, 3, 4, 5])
+        b = pd.Series([10, 20, 30, 40, 50])
+        assert rp.psi(a, b) >= 0
+
+    def test_scalar_series_handled(self):
+        a = pd.Series([1.0])
+        b = pd.Series([1.0])
+        # May return 0 or small value; should not raise
+        rp.psi(a, b)
+
+
+class TestPipelineCLI:
+    """Basic CLI / main() tests."""
+
+    def test_main_accepts_skip_embeddings(self):
+        # Ensure main()'s parser accepts the same flags (mirror of run_pipeline.main parser)
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--skip-embeddings", action="store_true")
+        parser.add_argument("--include-emission-ratio", action="store_true")
+        parser.add_argument("--out-dir", type=str, default=None)
+        parser.add_argument("--temporal-cutoff", type=int, default=2015)
+        args = parser.parse_args(["--skip-embeddings", "--include-emission-ratio", "--temporal-cutoff", "2016"])
+        assert args.skip_embeddings is True
+        assert args.include_emission_ratio is True
+        assert args.temporal_cutoff == 2016

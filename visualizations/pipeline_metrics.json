@@ -1,0 +1,88 @@
+{
+  "r2_train": 0.9223880498858,
+  "r2_test": 0.9335227226124646,
+  "gap_r2": -0.011134672726664574,
+  "rmse_test": 5.378449734134956,
+  "mae_test": 1.7900495099936304,
+  "precision_test_default": 0.9854916711445459,
+  "recall_test_default": 0.6101131071190952,
+  "f1_test": 0.7536470104787343,
+  "roc_auc_test": 0.48907611134320506,
+  "roc_auc_test_top25": 0.8016918469515466,
+  "average_precision": 0.9872617369381387,
+  "threshold_operational": 0.07373402181318857,
+  "precision_operational": 0.9852519459238017,
+  "recall_operational": 0.8000665335994678,
+  "f1_operational": 0.883054892601432,
+  "governance_status": "ALERT",
+  "temporal_cutoff": 2015,
+  "confusion_matrix_default": [
+    [
+      16,
+      27
+    ],
+    [
+      1172,
+      1834
+    ]
+  ],
+  "confusion_matrix_operational": [
+    [
+      7,
+      36
+    ],
+    [
+      601,
+      2405
+    ]
+  ],
+  "confusion_labels": [
+    "Low Emitter",
+    "High Emitter"
+  ],
+  "n_test": 3049,
+  "n_test_positive": 3006,
+  "binary_definition": "High emitter = CO2_est above universe median",
+  "with_bert": true,
+  "embeddings_mode": "with_bert",
+  "bert_ebm_ablation": {
+    "tabular_only": {
+      "label": "EBM only (tabular features)",
+      "precision_default": 0.9829,
+      "precision_operational_80": 0.9828,
+      "average_precision": 0.9786,
+      "r2_test": 0.9404,
+      "note": "Reference values from a --skip-embeddings run (98.3% precision at 80% recall)."
+    },
+    "with_bert": {
+      "label": "EBM + TinyBERT (bert_0..bert_9 via PCA)",
+      "precision_default": 0.9854916711445459,
+      "precision_operational_80": 0.9852519459238017,
+      "average_precision": 0.9872617369381387,
+      "r2_test": 0.9335227226124646,
+      "note": "Latest pipeline run (this execution)."
+    }
+  },
+  "latency_benchmark": {
+    "hardware": "AMD64 Family 26 Model 36 Stepping 0, AuthenticAMD",
+    "python_version": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "phase1_tfidf": {
+      "p50_ms": 0.2686000079847872,
+      "p95_ms": 0.8011199897737242,
+      "p99_ms": 1.6345289864693764,
+      "iterations": 1000
+    },
+    "phase2_tinybert": {
+      "p50_ms": 4.027449991554022,
+      "p95_ms": 5.563250006525777,
+      "p99_ms": 5.924109996994957,
+      "iterations": 50,
+      "warmup_iterations": 5
+    },
+    "cascading_weighted_mean_ms": 1.0740900062955914,
+    "sum_of_p99_components_ms": 7.558638983464334,
+    "phase1_flag_rate_assumed": 0.8,
+    "notes": "Phase 1 latency benchmarked on synthetic red-flag vocabulary; production vocabulary may differ. Phase 2 uses prajjwal1/bert-tiny (4.4M params), frozen, CPU inference. Cascading weighted mean assumes the configured P1_FLAG_RATE of cases resolve at Phase 1; calibrate against real traffic in production."
+  }
+}
