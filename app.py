@@ -229,10 +229,14 @@ def _governance_metric_display(status: str) -> tuple[str, str]:
 
 @st.cache_resource
 def _load_artifacts(artifact_mtime: float):
-    """Load EBM, PCA adapter, feature names, and default row. Cache key is the newest artifact mtime."""
+    """Load EBM, PCA adapter, feature names, and default row. Cache key is the newest artifact mtime.
+
+    The bundle manifest and file hashes are checked before either joblib file is unpickled.
+    """
     del artifact_mtime  # cache key only
     import json
     import joblib
+    model_config.verify_artifact_bundle(VIZ_DIR)
     try:
         if not (
             os.path.isfile(PCA_PATH)
@@ -598,7 +602,11 @@ with tab4:
         "Otherwise Fuel is taken from the ranking export and the remaining inputs fall back to training medians. "
         "Listed risk_score is the score from the full pipeline export."
     )
-    artifacts_rank = _load_artifacts(_artifact_stamp)
+    try:
+        artifacts_rank = _load_artifacts(_artifact_stamp)
+    except RuntimeError as bundle_error:
+        st.error(str(bundle_error))
+        artifacts_rank = (None, None, None, None)
     if artifacts_rank[0] is None:
         st.warning("Load `visualizations/ebm_model.joblib` and related artifacts by running the pipeline first.")
     elif df_view.empty:
@@ -645,9 +653,14 @@ with tab4:
 # Tab 4: Screening Scenario Simulation — same PCA + EBM as training; partial input (text + median tabular)
 # ---------------------------------------------------------------------------
 @st.cache_resource
-def _load_bert(artifact_revision: str):
-    """Load TinyBERT and refuse a snapshot other than the one that fit the saved PCA and EBM."""
-    tokenizer, model = model_config.load_tinybert()
+def _load_bert(artifact_revision: str, requested_revision: str):
+    """Load TinyBERT. Both arguments are cache keys.
+
+    artifact_revision is the commit sealed with the PCA and EBM.
+    requested_revision is TINYBERT_REVISION, or the default pin, at call time.
+    A change to either value must not reuse the model loaded for the previous value.
+    """
+    tokenizer, model = model_config.load_tinybert(revision=requested_revision)
     model_config.require_artifact_revision(model_config.LAST_RESOLVED_REVISION, artifact_revision)
     return tokenizer, model
 
@@ -659,8 +672,15 @@ with tab5:
         "(name, fuel, capacity, country), not on maintenance reports. Free text here shows how an embedding moves the surrogate score. "
         "It is not a detector of operational faults. Tabular inputs other than the text embedding stay at training medians."
     )
-    artifacts = _load_artifacts(_artifact_stamp)
-    if artifacts[0] is None:
+    bundle_error = None
+    try:
+        artifacts = _load_artifacts(_artifact_stamp)
+    except RuntimeError as revision_error:
+        bundle_error = str(revision_error)
+        artifacts = (None, None, None, None)
+    if bundle_error:
+        st.error(bundle_error)
+    elif artifacts[0] is None:
         st.warning(
             "**Screening requires pipeline artifacts.** Run the pipeline **with** BERT (do not use `--skip-embeddings`) and with `transformers` and `torch` installed. That run produces in `visualizations/`: "
             "`pca_adapter.joblib`, `ebm_model.joblib`, `ebm_feature_names.json`, `ebm_default_row.json`. "
@@ -668,27 +688,29 @@ with tab5:
         )
     else:
         ebm, pca, feature_names, default_row = artifacts
-        artifact_revision = None
+        bundle = None
         revision_conflict = False
         try:
-            artifact_revision = model_config.read_artifact_revision(VIZ_DIR)
+            bundle = model_config.verify_artifact_bundle(VIZ_DIR)
         except RuntimeError as revision_error:
             revision_conflict = True
             st.error(str(revision_error))
+        artifact_revision = bundle.get("tinybert_revision_resolved") if bundle else None
         if artifact_revision is None and not revision_conflict:
             st.error(
                 "Screening is blocked. The saved PCA and EBM do not record the TinyBERT commit they were fit with."
             )
         elif artifact_revision:
             st.caption(
-                f"PCA and EBM were fit with TinyBERT commit `{artifact_revision}`. "
-                "A TINYBERT_REVISION override is refused when the loaded snapshot is different."
+                f"PCA and EBM are bundle `{bundle['artifact_bundle_id'][:12]}`, "
+                f"fit with TinyBERT commit `{artifact_revision}`. "
+                "A different TINYBERT_REVISION is refused. A file that does not match this bundle is refused."
             )
         text_input = st.text_area("Enter text (e.g. plant description or report snippet):", value="Gas plant 500 MW United States", height=100)
         if artifact_revision and st.button("Run screening scenario"):
             try:
                 import numpy as np
-                tokenizer, model = _load_bert(artifact_revision)
+                tokenizer, model = _load_bert(artifact_revision, model_config.model_revision())
                 import torch
                 # Step 1: BERT-tiny CLS embedding (raw 128-dim), same as pipeline
                 with torch.no_grad():

@@ -3,7 +3,17 @@
 The default revision is the commit resolved by the published run. A later
 Hugging Face default cannot replace it. Set TINYBERT_REVISION to override.
 """
+import hashlib
+import json
 import os
+
+BUNDLE_FILES = (
+    ("pca_adapter", "pca_adapter.joblib"),
+    ("ebm_model", "ebm_model.joblib"),
+    ("feature_names", "ebm_feature_names.json"),
+    ("default_row", "ebm_default_row.json"),
+)
+MANIFEST_NAME = "tinybert_revision.json"
 
 MODEL_ID = "prajjwal1/bert-tiny"
 PINNED_REVISION = "6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837"
@@ -16,9 +26,10 @@ def model_revision():
     return value or PINNED_REVISION
 
 
-def pretrained_kwargs():
-    """Keyword arguments for from_pretrained. Always includes a revision."""
-    return {"revision": model_revision()}
+def pretrained_kwargs(revision=None):
+    """Keyword arguments for from_pretrained. An explicit revision wins over the environment."""
+    chosen = str(revision).strip() if revision else model_revision()
+    return {"revision": chosen}
 
 
 def _snapshot_commit(repo_id, filename, revision):
@@ -42,7 +53,7 @@ def _snapshot_commit(repo_id, filename, revision):
     return parts[index + 1]
 
 
-def _commit_hash(loaded):
+def _commit_hash(loaded, revision=None):
     commit = getattr(loaded, "_commit_hash", None)
     config = getattr(loaded, "config", None)
     if commit is None and config is not None:
@@ -52,8 +63,9 @@ def _commit_hash(loaded):
     repo_id = getattr(loaded, "name_or_path", None)
     if not repo_id:
         return None
+    requested = str(revision).strip() if revision else model_revision()
     for filename in ("tokenizer.json", "vocab.txt", "config.json", "model.safetensors", "pytorch_model.bin"):
-        snapshot = _snapshot_commit(repo_id, filename, model_revision())
+        snapshot = _snapshot_commit(repo_id, filename, requested)
         if snapshot:
             return snapshot
     return None
@@ -64,11 +76,12 @@ def _is_commit_sha(value):
     return len(text) == 40 and all(char in "0123456789abcdef" for char in text)
 
 
-def remember_revision(tokenizer, model):
+def remember_revision(tokenizer, model, requested=None):
     """Record the shared commit. Reject a tokenizer/model mismatch or a different SHA than requested."""
     global LAST_RESOLVED_REVISION
-    tokenizer_commit = _commit_hash(tokenizer)
-    model_commit = _commit_hash(model)
+    requested = str(requested).strip() if requested else model_revision()
+    tokenizer_commit = _commit_hash(tokenizer, requested)
+    model_commit = _commit_hash(model, requested)
     if not tokenizer_commit or not model_commit:
         raise RuntimeError(
             "TinyBERT load did not record a commit hash on both the tokenizer and the model."
@@ -77,7 +90,6 @@ def remember_revision(tokenizer, model):
         raise RuntimeError(
             f"TinyBERT tokenizer revision {tokenizer_commit} does not match model revision {model_commit}."
         )
-    requested = model_revision()
     if _is_commit_sha(requested) and requested.lower() != str(tokenizer_commit).lower():
         raise RuntimeError(
             f"Resolved TinyBERT revision {tokenizer_commit} does not match the requested revision {requested}."
@@ -86,19 +98,20 @@ def remember_revision(tokenizer, model):
     return LAST_RESOLVED_REVISION
 
 
-def load_tinybert():
-    """Load the requested tokenizer and model, and require both to resolve to the same commit.
+def load_tinybert(revision=None):
+    """Load tokenizer and model at `revision`.
 
-    This does not check the saved PCA/EBM. Call require_artifact_revision after this
-    load before scoring with those artifacts. A TINYBERT_REVISION override can be
-    internally consistent and still sit in a different embedding space.
+    An explicit revision is the one passed to from_pretrained. It is not read again
+    from TINYBERT_REVISION, so a Streamlit cache key and the loaded snapshot stay the same.
+    This does not check the saved PCA/EBM.
     """
     from transformers import AutoModel, AutoTokenizer
 
-    kwargs = pretrained_kwargs()
+    chosen = str(revision).strip() if revision else model_revision()
+    kwargs = pretrained_kwargs(revision=chosen)
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, **kwargs)
     model = AutoModel.from_pretrained(MODEL_ID, **kwargs)
-    remember_revision(tokenizer, model)
+    remember_revision(tokenizer, model, requested=chosen)
     model.eval()
     return tokenizer, model
 
@@ -122,34 +135,115 @@ def require_artifact_revision(resolved, artifact_revision):
     return expected
 
 
-def read_artifact_revision(viz_dir):
-    """Revision recorded with the PCA. Sidecar and run_metadata.json must agree when both exist."""
-    sidecar_path = os.path.join(viz_dir, "tinybert_revision.json")
-    metadata_path = os.path.join(viz_dir, "run_metadata.json")
-    sidecar = _revision_field(sidecar_path)
-    recorded = _revision_field(metadata_path)
-    if sidecar and recorded and sidecar.lower() != recorded.lower():
-        raise RuntimeError(
-            f"tinybert_revision.json records {sidecar} but run_metadata.json records {recorded}. "
-            "The PCA revision and the run metadata disagree."
-        )
-    return sidecar or recorded
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def _revision_field(path):
+def publish_artifact_bundle(viz_dir, tinybert_revision):
+    """Write the manifest only after PCA, EBM, feature names, and the default row are on disk.
+
+    The PCA file is written earlier. This manifest is the record that those four files
+    belong to one finished run. A crash between the PCA save and the EBM save leaves
+    the previous manifest in place, so the new PCA no longer matches it.
+    """
+    if tinybert_revision is None or str(tinybert_revision).strip() == "":
+        raise RuntimeError("Cannot publish the artifact bundle without a resolved TinyBERT commit.")
+    hashes = {}
+    for key, name in BUNDLE_FILES:
+        path = os.path.join(viz_dir, name)
+        if not os.path.isfile(path):
+            raise RuntimeError(
+                f"Cannot publish the artifact bundle. {name} is missing, so PCA and EBM are not a complete run."
+            )
+        hashes[key] = _sha256_file(path)
+    revision = str(tinybert_revision).strip()
+    material = json.dumps(
+        {"sha256": hashes, "tinybert_revision_resolved": revision},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    bundle_id = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    manifest = {
+        "artifact_bundle_id": bundle_id,
+        "tinybert_model_id": MODEL_ID,
+        "tinybert_revision_resolved": revision,
+        "sha256": hashes,
+    }
+    final_path = os.path.join(viz_dir, MANIFEST_NAME)
+    temporary_path = final_path + ".tmp"
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, final_path)
+    except Exception:
+        if os.path.isfile(temporary_path):
+            os.remove(temporary_path)
+        raise
+    return manifest
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{os.path.basename(path)} is not valid JSON.") from exc
+
+
+def load_published_bundle(viz_dir):
+    path = os.path.join(viz_dir, MANIFEST_NAME)
     if not os.path.isfile(path):
         return None
-    with open(path, encoding="utf-8") as handle:
-        payload = json_load(handle)
+    payload = _read_json(path)
     if not isinstance(payload, dict):
         return None
-    value = payload.get("tinybert_revision_resolved")
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
+    return payload
 
 
-def json_load(handle):
-    import json
-    return json.load(handle)
+def verify_artifact_bundle(viz_dir):
+    """Refuse the set unless the four files still match the manifest published at the end of the run."""
+    manifest = load_published_bundle(viz_dir)
+    if not manifest or not manifest.get("artifact_bundle_id") or not isinstance(manifest.get("sha256"), dict):
+        raise RuntimeError(
+            "The artifact manifest is not a sealed PCA and EBM bundle. "
+            "It is published only after the PCA, the EBM, the feature names, and the default row are all saved."
+        )
+    recorded = manifest["sha256"]
+    for key, name in BUNDLE_FILES:
+        path = os.path.join(viz_dir, name)
+        if not os.path.isfile(path):
+            raise RuntimeError(f"{name} is missing from the artifact bundle.")
+        digest = _sha256_file(path)
+        if digest != recorded.get(key):
+            raise RuntimeError(
+                f"{name} does not match artifact bundle {manifest['artifact_bundle_id']}. "
+                "The PCA and the EBM are not from the same completed run."
+            )
+    metadata_path = os.path.join(viz_dir, "run_metadata.json")
+    if os.path.isfile(metadata_path):
+        metadata = _read_json(metadata_path)
+        if isinstance(metadata, dict):
+            meta_revision = metadata.get("tinybert_revision_resolved")
+            manifest_revision = manifest.get("tinybert_revision_resolved")
+            if meta_revision and str(meta_revision).lower() != str(manifest_revision).lower():
+                raise RuntimeError(
+                    "run_metadata.json records a different TinyBERT revision than the sealed artifact bundle."
+                )
+            meta_id = metadata.get("artifact_bundle_id")
+            if meta_id and meta_id != manifest["artifact_bundle_id"]:
+                raise RuntimeError(
+                    "run_metadata.json records a different artifact_bundle_id than the sealed manifest."
+                )
+    return manifest
+
+
+def read_artifact_revision(viz_dir):
+    """TinyBERT commit sealed with the PCA and EBM, after the file hashes match."""
+    return verify_artifact_bundle(viz_dir)["tinybert_revision_resolved"]

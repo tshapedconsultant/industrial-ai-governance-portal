@@ -18,6 +18,13 @@
   },
   "tinybert_model_id": "prajjwal1/bert-tiny",
   "tinybert_revision_requested": "6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837",
-  "tinybert_revision_policy": "TINYBERT_REVISION may override training. The dashboard refuses a resolved commit that differs from the revision stored with the PCA.",
-  "tinybert_revision_resolved": "6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837"
+  "tinybert_revision_policy": "TINYBERT_REVISION may override training. The dashboard refuses a resolved commit that differs from the sealed PCA and EBM bundle, and it refuses the set when any file hash differs.",
+  "tinybert_revision_resolved": "6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837",
+  "artifact_bundle_id": "fe431a84f489a40ade87eaead39a53e084cdc1b92589373037bb2650235b9fcd",
+  "artifact_sha256": {
+    "pca_adapter": "19d97ea39e5e800903e78857ef8ed14ce70bb00a959750dfc4d200bd0265da4e",
+    "ebm_model": "56c7c0679e581fb80944f0d482b9b9c75b41411c7d377df8027d8814af749491",
+    "feature_names": "c9cbc137eb3f6e968cee8dd8de94d1801c791164b01d881cb93755e8db019f5c",
+    "default_row": "dd474804944e28618969a83e17a4f8e135028166cea15c337bc588b5195498b6"
+  }
 }

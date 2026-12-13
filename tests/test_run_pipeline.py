@@ -431,7 +431,7 @@ class TestMetricProtocol:
         root = Path(__file__).resolve().parents[1]
         for name in ("run_pipeline.py", "app.py", "benchmark_latency.py"):
             text = (root / name).read_text(encoding="utf-8")
-            assert "model_config.load_tinybert()" in text
+            assert "model_config.load_tinybert(" in text
             assert "from_pretrained(" not in text
         monkeypatch.setenv("TINYBERT_REVISION", "abc123")
         assert model_config.model_revision() == "abc123"
@@ -500,20 +500,104 @@ class TestMetricProtocol:
             model_config.require_artifact_revision(pin, None)
         viz = tmp_path / "visualizations"
         viz.mkdir()
-        (viz / "tinybert_revision.json").write_text(
-            json.dumps({"tinybert_revision_resolved": pin}),
-            encoding="utf-8",
-        )
+        for _key, name in model_config.BUNDLE_FILES:
+            (viz / name).write_bytes(name.encode("utf-8"))
+        sealed = model_config.publish_artifact_bundle(viz, pin)
         (viz / "run_metadata.json").write_text(
-            json.dumps({"tinybert_revision_resolved": pin}),
+            json.dumps({
+                "tinybert_revision_resolved": pin,
+                "artifact_bundle_id": sealed["artifact_bundle_id"],
+            }),
             encoding="utf-8",
         )
         assert model_config.read_artifact_revision(viz) == pin
+        (viz / "pca_adapter.joblib").write_bytes(b"a newer pca from an interrupted run")
+        with pytest.raises(RuntimeError, match="same completed run"):
+            model_config.verify_artifact_bundle(viz)
+        (viz / "pca_adapter.joblib").write_bytes(b"pca_adapter.joblib")
         (viz / "run_metadata.json").write_text(
-            json.dumps({"tinybert_revision_resolved": other}),
+            json.dumps({"tinybert_revision_resolved": other, "artifact_bundle_id": sealed["artifact_bundle_id"]}),
             encoding="utf-8",
         )
-        with pytest.raises(RuntimeError, match="disagree"):
+        with pytest.raises(RuntimeError, match="different TinyBERT revision"):
             model_config.read_artifact_revision(viz)
         app_text = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
         assert "model_config.require_artifact_revision(" in app_text
+        assert "_load_bert(artifact_revision, model_config.model_revision())" in app_text
+        assert "load_tinybert(revision=requested_revision)" in app_text
+        loader = app_text.split("def _load_artifacts", 1)[1].split("def _build_feature_row", 1)[0]
+        assert loader.index("verify_artifact_bundle") < loader.index("joblib.load")
+
+
+def _sealed_bundle(tmp_path, revision):
+    import model_config
+    viz = tmp_path / "visualizations"
+    viz.mkdir()
+    for _key, name in model_config.BUNDLE_FILES:
+        (viz / name).write_bytes(name.encode("utf-8"))
+    model_config.publish_artifact_bundle(viz, revision)
+    return viz
+
+
+@pytest.mark.parametrize("filename", [name for _key, name in __import__("model_config").BUNDLE_FILES])
+def test_each_bundle_file_corruption_is_rejected(tmp_path, filename):
+    import model_config
+    viz = _sealed_bundle(tmp_path, model_config.PINNED_REVISION)
+    target = viz / filename
+    target.write_bytes(target.read_bytes() + b"-corrupt")
+    with pytest.raises(RuntimeError, match="same completed run"):
+        model_config.verify_artifact_bundle(viz)
+
+
+def test_missing_manifest_is_rejected(tmp_path):
+    import model_config
+    viz = _sealed_bundle(tmp_path, model_config.PINNED_REVISION)
+    (viz / model_config.MANIFEST_NAME).unlink()
+    with pytest.raises(RuntimeError, match="sealed"):
+        model_config.verify_artifact_bundle(viz)
+
+
+def test_invalid_manifest_json_is_rejected(tmp_path):
+    import model_config
+    viz = _sealed_bundle(tmp_path, model_config.PINNED_REVISION)
+    (viz / model_config.MANIFEST_NAME).write_text("{not json", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="not valid JSON"):
+        model_config.verify_artifact_bundle(viz)
+
+
+def test_incomplete_publish_does_not_replace_the_manifest(tmp_path):
+    import json
+    import model_config
+    viz = _sealed_bundle(tmp_path, model_config.PINNED_REVISION)
+    original = (viz / model_config.MANIFEST_NAME).read_text(encoding="utf-8")
+    (viz / "ebm_model.joblib").unlink()
+    with pytest.raises(RuntimeError, match="missing"):
+        model_config.publish_artifact_bundle(viz, model_config.PINNED_REVISION)
+    assert (viz / model_config.MANIFEST_NAME).read_text(encoding="utf-8") == original
+    assert not (viz / f"{model_config.MANIFEST_NAME}.tmp").exists()
+    json.loads(original)
+
+
+def test_active_streamlit_process_loads_the_new_tinybert_revision(monkeypatch):
+    streamlit = pytest.importorskip("streamlit")
+    import model_config
+    calls = []
+
+    @streamlit.cache_resource
+    def load_bert(artifact_revision, requested_revision):
+        calls.append(model_config.pretrained_kwargs(revision=requested_revision)["revision"])
+        return requested_revision
+
+    load_bert.clear()
+    first_revision = "a" * 40
+    second_revision = "b" * 40
+    monkeypatch.setenv("TINYBERT_REVISION", first_revision)
+    first = load_bert("bundle", model_config.model_revision())
+    monkeypatch.setenv("TINYBERT_REVISION", second_revision)
+    second = load_bert("bundle", model_config.model_revision())
+    cached_again = load_bert("bundle", model_config.model_revision())
+    assert calls == [first_revision, second_revision]
+    assert first == first_revision
+    assert second == second_revision
+    assert cached_again == second_revision
+    load_bert.clear()

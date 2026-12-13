@@ -493,14 +493,8 @@ def run_embeddings_and_pca(merged_df, base, skip_embeddings=False, train_mask=No
         if not model_config.LAST_RESOLVED_REVISION:
             raise RuntimeError("PCA was fit without a resolved TinyBERT commit. Refusing to save an unlabeled adapter.")
         joblib.dump(pca, os.path.join(viz_dir, "pca_adapter.joblib"))
-        revision_payload = {
-            "tinybert_model_id": model_config.MODEL_ID,
-            "tinybert_revision_resolved": model_config.LAST_RESOLVED_REVISION,
-            "artifact": "pca_adapter.joblib",
-        }
-        with open(os.path.join(viz_dir, "tinybert_revision.json"), "w", encoding="utf-8") as handle:
-            json.dump(revision_payload, handle, indent=2)
         print("  PCA adapter saved to visualizations/pca_adapter.joblib (fit on training rows only).")
+        print("  Bundle manifest is withheld until the EBM, feature names, and default row are saved.")
         n_comp = bert_pca.shape[1]
         for i in range(n_comp):
             merged_df[f"bert_{i}"] = bert_pca[:, i]
@@ -1066,10 +1060,14 @@ def export_risk_ranking(merged_df, ebm, FEATURES_FOR_EBM, viz_dir, X_full):
         "tinybert_model_id": model_config.MODEL_ID,
         "tinybert_revision_requested": model_config.model_revision(),
         "tinybert_revision_resolved": model_config.LAST_RESOLVED_REVISION,
-        "tinybert_revision_policy": "TINYBERT_REVISION may override training. The dashboard refuses a resolved commit that differs from the revision stored with the PCA.",
+        "tinybert_revision_policy": "TINYBERT_REVISION may override training. The dashboard refuses a resolved commit that differs from the sealed PCA and EBM bundle, and it refuses the set when any file hash differs.",
         "load_factor": "Generation_GWh * 1000 / (Capacity_MW * 8760), clipped to [0.05, 1]",
         "co2_intensity_inverse": "Inverted min-max of country CO2 per capita. Not a full ESG index.",
     }
+    bundle = model_config.load_published_bundle(viz_dir)
+    if bundle and bundle.get("artifact_bundle_id"):
+        metadata["artifact_bundle_id"] = bundle["artifact_bundle_id"]
+        metadata["artifact_sha256"] = bundle["sha256"]
     with open(os.path.join(viz_dir, "run_metadata.json"), "w", encoding="utf-8") as handle:
         json.dump(metadata, handle, indent=2)
     return risk_top10_export
@@ -1152,6 +1150,9 @@ def run_pipeline(skip_embeddings=False, out_dir=None, temporal_cutoff=2015, incl
     viz_dir = os.path.join(base, "visualizations")
     os.makedirs(viz_dir, exist_ok=True)
     save_artifacts(ebm, FEATURES_FOR_EBM, X_train, viz_dir)
+    if bert_cols:
+        bundle = model_config.publish_artifact_bundle(viz_dir, model_config.LAST_RESOLVED_REVISION)
+        print(f"  Artifact bundle {bundle['artifact_bundle_id'][:12]} sealed after PCA and EBM were both on disk.")
 
     # Global term importance (for R² / leakage sanity check: if one term >> 90%, investigate)
     try:
